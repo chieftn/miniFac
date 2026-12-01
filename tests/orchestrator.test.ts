@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { reviewers, type Review } from "../shared/types.js";
 import type { AgentDriver, AgentRequest } from "../server/agents.js";
 import { Store } from "../server/store.js";
 import { Orchestrator } from "../server/orchestrator.js";
-import { Workspace } from "../server/workspace.js";
 import { samplePackage } from "./spec-fixture.js";
+import { projectRevision } from "../server/project-history.js";
 
 const architecture = {
   summary: "A focused web service",
@@ -46,10 +45,11 @@ class FakeDriver implements AgentDriver {
       if (this.onImplementation) await this.onImplementation(request as AgentRequest<unknown>);
       request.signal.throwIfAborted();
       assert.ok(request.tools.some((tool) => tool.name === "project_write"));
-      const workspace = new Workspace(request.workspace);
-      await workspace.write("service.ts", "export const service = () => 'ok';\n");
+      const tool = request.tools.find((tool) => tool.name === "project_write")!;
+      const write = async (file: string, content: string) => tool.handler!({ path: file, content }, { sessionId: "test", toolCallId: "test", toolName: "project_write", arguments: {} });
+      await write("service.ts", "export const service = () => 'ok';\n");
       if (!this.noManifest) {
-        await workspace.write("package.json", JSON.stringify({ scripts: { test: "node --test", build: "node --check service.ts" } }));
+        await write("package.json", JSON.stringify({ scripts: { test: "node --test", build: "node --check service.ts" } }));
       }
       return request.schema.parse({ summary: "Wrote the service", runInstructions: "npm run build" });
     }
@@ -65,14 +65,15 @@ class FakeDriver implements AgentDriver {
   async close() {}
 }
 
-async function fixture(t: TestContext) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "devr-test-"));
+async function fixture(t: TestContext, onCheck?: (root: string, task: string, signal: AbortSignal) => Promise<void>) {
+  const root = await mkdtemp(path.join(process.cwd(), ".devr-engine-test-"));
   const driver = new FakeDriver();
   const commands: string[] = [];
   let failChecks = false;
   const store = new Store(path.join(root, "runs"));
   const manager = new Orchestrator(store, driver, path.join(root, "projects"), async (_root, task, signal) => {
     signal.throwIfAborted();
+    await onCheck?.(_root, task, signal);
     commands.push(task);
     return { exitCode: failChecks && task === "test" ? 1 : 0, output: task };
   });
@@ -259,4 +260,208 @@ test("wingman handoff skips architecture regeneration but still requires factory
   assert.ok(!driver.calls.some((call) => call.role === "architecture"));
   assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /T1/);
   assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /ownedFiles/);
+});
+
+const sessionOptions = {
+  model: "", maxRounds: 2, mode: "manual" as const, maxMinutes: 5,
+  objective: "Implement the approved specification, preserving existing manual changes.",
+  executionConsent: true as const,
+};
+
+test("session build executes the approved specification, records instructions and snapshots, and locks awaited setup", async (t) => {
+  const { manager, driver, store, root } = await fixture(t);
+  const pending = manager.startSessionBuild(samplePackage(), sessionOptions);
+  assert.equal(manager.busy, true);
+  assert.throws(() => manager.create(input), /Another phase/);
+  const run = await pending;
+  await manager.wait(run.id);
+  assert.equal(manager.busy, false);
+  assert.equal(run.status, "completed");
+  assert.equal(run.runInstructions, "npm run build");
+  assert.equal(run.approvedDesign, run.architecture!.design);
+  assert.equal(run.reviews.length, 1);
+  assert.equal(Object.keys(run.reviews[0].reports).length, 4);
+  assert.equal(run.snapshots?.length, 2);
+  assert.equal(run.snapshots?.at(-1)?.revision, await projectRevision(run.projectPath));
+  assert.ok(run.snapshots!.every((snapshot) => snapshot.directory.startsWith(path.join(root, "history"))));
+  assert.equal(store.get(run.id).runInstructions, "npm run build");
+  const request = driver.calls.find((call) => call.role === "implementation")!;
+  assert.match(request.prompt, /approved specification is authoritative/);
+  assert.match(request.prompt, /Inspect the current source/);
+  assert.ok(!driver.calls.some((call) => call.role === "architecture"));
+});
+
+test("manual session stops before repair, requires consent per pass, and cannot bypass its remediation bound", async (t) => {
+  const { manager, driver } = await fixture(t);
+  driver.persistentFinding = true;
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  await manager.wait(run.id);
+  assert.equal(run.status, "awaiting_remediation");
+  assert.equal(run.round, 0);
+  assert.ok(!driver.calls.some((call) => call.role === "remediation"));
+  const resume = { notes: "Please address the evidenced validation defect.", executionConsent: true as const, expectedRevision: await projectRevision(run.projectPath) };
+  await assert.rejects(manager.resumeSessionBuild(run.id, { ...resume, executionConsent: false as unknown as true }));
+  await assert.rejects(manager.resumeSessionBuild(run.id, { ...resume, expectedRevision: "0".repeat(64) }), /conflict/);
+  assert.equal(run.status, "awaiting_remediation");
+  await manager.resumeSessionBuild(run.id, resume);
+  await manager.wait(run.id);
+  assert.equal(run.round, 1);
+  assert.equal(run.status, "awaiting_remediation");
+  assert.match(run.approvalNotes!, /Please address/);
+  assert.equal(driver.calls.filter((call) => call.role === "remediation").length, 1);
+  await manager.resumeSessionBuild(run.id, { ...resume, expectedRevision: await projectRevision(run.projectPath) });
+  await manager.wait(run.id);
+  assert.equal(run.round, 2);
+  assert.equal(run.status, "blocked");
+  assert.equal(driver.calls.filter((call) => call.role === "remediation").length, 2);
+  await assert.rejects(manager.resumeSessionBuild(run.id, resume), /awaiting_remediation/);
+  assert.throws(() => manager.approve(run.id, approval), /awaiting architecture approval/);
+});
+
+test("zero-round manual session blocks and yolo exhausts exactly the allowed repair passes", async (t) => {
+  for (const [mode, maxRounds] of [["manual", 0], ["yolo", 2]] as const) {
+    const { manager, driver } = await fixture(t);
+    driver.persistentFinding = true;
+    const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, mode, maxRounds });
+    await manager.wait(run.id);
+    assert.equal(run.status, "blocked");
+    assert.equal(run.round, maxRounds);
+    assert.equal(driver.calls.filter((call) => call.role === "remediation").length, maxRounds);
+    assert.equal(run.reviews.length, maxRounds + 1);
+  }
+});
+
+test("continuation reuses the exact project, snapshots manual edits, and rejects stale revisions", async (t) => {
+  const { manager, driver } = await fixture(t);
+  const first = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  await manager.wait(first.id);
+  const stale = await projectRevision(first.projectPath);
+  await writeFile(path.join(first.projectPath, "manual.txt"), "Keep this human change");
+  const options = { ...sessionOptions, previousRunId: first.id, expectedRevision: stale };
+  const calls = driver.calls.length;
+  await assert.rejects(manager.startSessionBuild(samplePackage(), options), /conflict/);
+  assert.equal(driver.calls.length, calls);
+  assert.equal(manager.busy, false);
+  await assert.rejects(manager.startSessionBuild(samplePackage(), { ...options, expectedRevision: undefined }), /expectedRevision/);
+  const second = await manager.startSessionBuild(samplePackage(), { ...options, expectedRevision: await projectRevision(first.projectPath) });
+  await manager.wait(second.id);
+  assert.equal(second.projectPath, first.projectPath);
+  assert.equal(second.status, "completed");
+  assert.equal(await readFile(path.join(second.projectPath, "manual.txt"), "utf8"), "Keep this human change");
+  assert.equal(await readFile(path.join(second.snapshots![0].directory, "manual.txt"), "utf8"), "Keep this human change");
+  assert.deepEqual(await readdir(path.dirname(first.projectPath)), ["project1"]);
+});
+
+test("manual edits during active writes stop the session as a conflict without overwriting them", async (t) => {
+  const { manager, driver, commands } = await fixture(t);
+  driver.onImplementation = async (request) => {
+    await writeFile(path.join(request.workspace, "service.ts"), "Human change while the agent was thinking");
+  };
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  await manager.wait(run.id);
+  assert.equal(run.status, "blocked");
+  assert.match(run.stopReason!, /conflict/);
+  assert.equal(await readFile(path.join(run.projectPath, "service.ts"), "utf8"), "Human change while the agent was thinking");
+  assert.deepEqual(commands, []);
+  assert.equal(await readFile(path.join(run.snapshots!.at(-1)!.directory, "service.ts"), "utf8"), "Human change while the agent was thinking");
+});
+
+test("session timeout aborts unresponsive implementation, blocks, and releases its busy lock", async (t) => {
+  const { manager, driver, commands } = await fixture(t);
+  let signal: AbortSignal | undefined;
+  driver.onImplementation = async (request) => {
+    signal = request.signal;
+    await new Promise<void>(() => {});
+  };
+  const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, mode: "yolo", maxMinutes: 0.002 });
+  await manager.wait(run.id);
+  assert.equal(run.status, "blocked");
+  assert.match(run.stopReason!, /time limit/);
+  assert.equal(signal?.aborted, true);
+  assert.equal(manager.busy, false);
+  assert.deepEqual(commands, []);
+});
+
+test("session consent is runtime enforced and paused remediation can be cancelled", async (t) => {
+  const { manager, driver } = await fixture(t);
+  await assert.rejects(manager.startSessionBuild(samplePackage(), { ...sessionOptions, executionConsent: false as unknown as true }));
+  assert.equal(driver.calls.length, 0);
+  driver.persistentFinding = true;
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  await manager.wait(run.id);
+  manager.cancel(run.id);
+  assert.equal(run.status, "cancelled");
+  await assert.rejects(manager.resumeSessionBuild(run.id, { notes: "", executionConsent: true, expectedRevision: await projectRevision(run.projectPath) }), /awaiting_remediation/);
+});
+
+test("session validation allows npm lockfile generation but rejects concurrent source edits", async (t) => {
+  for (const conflict of [false, true]) {
+    const { manager } = await fixture(t, async (root, task) => {
+      if (task === "install") {
+        await writeFile(path.join(root, conflict ? "service.ts" : "package-lock.json"), conflict ? "Human edit during checks" : '{"lockfileVersion":3}');
+      }
+    });
+    const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+    await manager.wait(run.id);
+    assert.equal(run.status, conflict ? "blocked" : "completed");
+    if (conflict) {
+      assert.match(run.stopReason!, /conflict/);
+      assert.equal(await readFile(path.join(run.projectPath, "service.ts"), "utf8"), "Human edit during checks");
+    }
+  }
+});
+
+test("session timeout cancels an active checker and waits for its cleanup", async (t) => {
+  let stopped = false;
+  const { manager, driver } = await fixture(t, async (_root, _task, signal) => {
+    await new Promise<void>((_resolve, reject) => {
+      const abort = () => { stopped = true; reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    });
+  });
+  const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, mode: "yolo", maxMinutes: 0.003 });
+  await manager.wait(run.id);
+  assert.equal(stopped, true);
+  assert.equal(run.status, "blocked");
+  assert.equal(manager.busy, false);
+  assert.ok(!driver.calls.some((call) => call.role === "security"));
+});
+
+test("cancelling an active session stays cancelled rather than timing out or completing", async (t) => {
+  const { manager, driver } = await fixture(t);
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  driver.onImplementation = async () => { entered(); await new Promise<void>(() => {}); };
+  const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, maxMinutes: 0.003 });
+  await started;
+  manager.cancel(run.id);
+  await manager.wait(run.id);
+  assert.equal(run.status, "cancelled");
+  assert.equal(manager.busy, false);
+  assert.equal(run.snapshots?.at(-1)?.label, "After cancelled");
+});
+
+test("close waits for awaited session setup, cancels its job and leaves no late execution", async (t) => {
+  const { manager, driver } = await fixture(t);
+  driver.onImplementation = async () => { await new Promise<void>(() => {}); };
+  const pending = manager.startSessionBuild(samplePackage(), sessionOptions);
+  const closing = manager.close();
+  const run = await pending;
+  await closing;
+  assert.equal(manager.busy, false);
+  assert.equal(run.status, "cancelled");
+  assert.throws(() => manager.create(input), /closed/);
+  await manager.close();
+});
+
+test("close preserves a completed session while its final history snapshot is still being saved", async (t) => {
+  const { manager } = await fixture(t);
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  while (manager.busy && run.status !== "completed") await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(run.status, "completed");
+  await manager.close();
+  assert.equal(run.status, "completed");
+  assert.equal(manager.busy, false);
+  assert.equal(run.snapshots?.at(-1)?.label, "After completed");
 });

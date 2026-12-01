@@ -6,6 +6,9 @@ import { Store } from "./store.js";
 import { CopilotDriver } from "./agents.js";
 import { Orchestrator } from "./orchestrator.js";
 import { createApp, errorHandler } from "./app.js";
+import { Sessions } from "./sessions.js";
+import { SessionStore } from "./session-store.js";
+import { FactoryGuidance, GuidedDriver } from "./factory-guidance.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.PORT ?? 4310);
@@ -13,8 +16,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT m
 const outputRoot = path.resolve(process.env.DEVR_OUTPUT_ROOT ?? (process.platform === "win32"
   ? "C:\\repos\\factory-output"
   : path.join(os.homedir(), "factory-output")));
-const manager = new Orchestrator(new Store(path.join(root, ".devr", "runs")), new CopilotDriver(), outputRoot);
-const app = createApp(manager, port);
+const guidance = new FactoryGuidance(path.join(root, ".devr", "factory-guidance.json"));
+const driver = new GuidedDriver(new CopilotDriver(), guidance);
+const manager = new Orchestrator(new Store(path.join(root, ".devr", "runs")), driver, outputRoot);
+const sessions = new Sessions(new SessionStore(path.join(root, ".devr", "sessions")), manager, driver, guidance);
+const app = createApp(manager, port, sessions);
 let vite: Awaited<ReturnType<typeof import("vite")["createServer"]>> | undefined;
 app.use("/api", (_req, res) => res.status(404).json({ error: "API route not found" }));
 if (process.argv.includes("--production")) {
@@ -28,6 +34,7 @@ if (process.argv.includes("--production")) {
 app.use(errorHandler);
 const server = app.listen(port, "127.0.0.1", () => {
   console.log(`devr: http://127.0.0.1:${port}`);
+  console.log(`Session workbench: http://127.0.0.1:${port}/sessions`);
   console.log(`Generated projects: ${outputRoot}`);
   console.log("Generated projects execute on this host. Use a disposable environment for untrusted briefs.");
 });
@@ -37,6 +44,7 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   server.close();
+  await sessions.close();
   await manager.close();
   await vite?.close();
 }

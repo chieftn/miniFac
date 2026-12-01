@@ -25,7 +25,7 @@ export const reviewSchema = z.object({
 });
 export type Review = z.infer<typeof reviewSchema>;
 export type ReviewRound = { round: number; reports: Partial<Record<Reviewer, Review>> };
-export type Status = "architecting" | "awaiting_approval" | "implementing" | "reviewing" | "remediating" | "completed" | "blocked" | "failed" | "cancelled" | "interrupted";
+export type Status = "architecting" | "awaiting_approval" | "awaiting_remediation" | "implementing" | "reviewing" | "remediating" | "completed" | "blocked" | "failed" | "cancelled" | "interrupted";
 export type Check = { command: string; exitCode: number; output: string; round: number; at: string };
 export type RunEvent = { at: string; agent: string; message: string };
 export type Run = {
@@ -43,6 +43,10 @@ export type Run = {
   approvalNotes?: string;
   approvedAt?: string;
   executionConsent?: boolean;
+  execution?: { mode: "manual" | "yolo"; maxMinutes: number; objective: string };
+  runInstructions?: string;
+  snapshots?: { id: string; at: string; label: string; revision: string; directory: string }[];
+  stopReason?: string;
   round: number;
   reviews: ReviewRound[];
   checks: Check[];

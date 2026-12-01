@@ -13,6 +13,8 @@ npm run dev
 
 Open **http://127.0.0.1:4310**. The supported `@microsoft/copilot-sdk` package includes its matching runtime. Optionally set `COPILOT_CLI_PATH` to an explicitly compatible runtime. Leave the model field empty to use your account default, or enter an available model ID. SDK requests consume Copilot credits; four reviews run concurrently per review round.
 
+The **session workbench** is at **http://127.0.0.1:4310/sessions**. It follows one project through consultation, specification generation/negotiation, buildout, specialist review, hands-on Run & Assess, and collaborative kaizen. Manual review gates are the default; bounded YOLO is opt-in within buildout. From a Wave terminal, `npm run wave -- --session <session-id>` opens the panel beside the real Copilot CLI and project shell. See [the operating model and Wave setup](docs/session-workbench.md) for approvals, same-project cycles, source history, shared agent guidance, and the explicit context bridge.
+
 Authenticate first with `copilot login` if needed. This single-user local app uses the SDK's signed-in-user mode, with explicit custom-tool allowlists and configuration, repository hooks, skills, memory, and cross-session retrieval disabled. SDK runtime state uses the existing `COPILOT_HOME` (or your default `.copilot` directory), not the source folder. This design is not intended for a shared multi-user deployment.
 
 For production: `npm run build`, then `npm start`. Set `PORT` to change the local listening port.

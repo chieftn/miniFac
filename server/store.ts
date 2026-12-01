@@ -4,6 +4,7 @@ import { activeStatuses, type Run } from "../shared/types.js";
 
 export class Store {
   private runs = new Map<string, Run>();
+  get historyRoot() { return path.join(path.dirname(this.directory), "history"); }
 
   constructor(private directory: string) {
     mkdirSync(directory, { recursive: true });
@@ -32,7 +33,15 @@ export class Store {
     run.updatedAt = new Date().toISOString();
     const file = path.join(this.directory, `${run.id}.json`);
     writeFileSync(`${file}.tmp`, JSON.stringify(run, null, 2), { mode: 0o600 });
-    renameSync(`${file}.tmp`, file);
+    for (let attempt = 0; ; attempt++) {
+      try { renameSync(`${file}.tmp`, file); break; }
+      catch (error) {
+        if (process.platform !== "win32" || attempt >= 5 ||
+            !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        // Windows file watchers can briefly hold the destination without delete sharing.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
     this.runs.set(run.id, run);
   }
 

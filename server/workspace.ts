@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { defineTool } from "@microsoft/copilot-sdk";
 import { z } from "zod";
+import { projectSource, sourceRevision, SourceConflictError, type ProjectSource } from "./project-history.js";
 
 const ignored = new Set(["node_modules", ".git", "dist", ".env"]);
 const MAX_FILE = 120000;
@@ -13,12 +14,44 @@ const isInside = (root: string, file: string) => {
 };
 
 export class Workspace {
-  constructor(readonly root: string) {}
+  private writes: Promise<unknown> = Promise.resolve();
+  private conflicted = false;
+  private expectedSource?: ProjectSource;
+  constructor(readonly root: string, private expectedRevision?: string) {}
+
+  async assertUnchanged() {
+    if (this.conflicted) throw new SourceConflictError();
+    if (this.expectedRevision === undefined) return;
+    const source = await projectSource(this.root);
+    if (sourceRevision(source) !== this.expectedRevision) {
+      this.conflicted = true;
+      throw new SourceConflictError();
+    }
+    this.expectedSource = source;
+  }
+
+  async acceptGeneratedChanges(allowed: string[]) {
+    if (this.expectedRevision === undefined) return;
+    if (this.conflicted || !this.expectedSource) throw new SourceConflictError();
+    const source = await projectSource(this.root);
+    const comparable = new Map(source);
+    for (const file of allowed) {
+      const before = this.expectedSource.get(file);
+      if (before) comparable.set(file, before);
+      else comparable.delete(file);
+    }
+    if (sourceRevision(comparable) !== this.expectedRevision) {
+      this.conflicted = true;
+      throw new SourceConflictError();
+    }
+    this.expectedSource = source;
+    this.expectedRevision = sourceRevision(source);
+  }
 
   async resolve(relative: string) {
     const parts = relative.split(/[\\/]/);
     if (!relative || path.isAbsolute(relative) || /^[a-z]:/i.test(relative) ||
-        parts.some((part) => part === ".." || ignored.has(part) || part.startsWith(".env") || part.includes(":"))) {
+        parts.some((part) => part === ".." || ignored.has(part.toLowerCase()) || part.toLowerCase().startsWith(".env") || part.includes(":"))) {
       throw new Error("Only project-relative paths outside dependencies, secrets and Git metadata are allowed");
     }
     const root = await realpath(this.root);
@@ -44,11 +77,30 @@ export class Workspace {
     return readFile(file, "utf8");
   }
 
-  async write(relative: string, content: string) {
+  write(relative: string, content: string, signal?: AbortSignal) {
+    const pending = this.writes.then(() => this.writeSource(relative, content, signal));
+    this.writes = pending.catch((error: unknown) => { if (error instanceof SourceConflictError) this.conflicted = true; });
+    return pending;
+  }
+
+  private async writeSource(relative: string, content: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (this.conflicted) throw new SourceConflictError();
     if (Buffer.byteLength(content) > MAX_FILE) throw new Error("File exceeds 120 KB");
     const file = await this.resolve(relative);
+    const source = this.expectedRevision === undefined ? undefined : await projectSource(this.root);
+    if (source && sourceRevision(source) !== this.expectedRevision) throw new SourceConflictError();
     await mkdir(path.dirname(file), { recursive: true });
+    // Recheck after asynchronous directory creation, immediately before replacing source.
+    await this.assertUnchanged();
+    signal?.throwIfAborted();
+    await this.resolve(relative);
     await writeFile(file, content, "utf8");
+    if (source) {
+      source.set(path.relative(this.root, file).split(path.sep).join("/"), Buffer.from(content));
+      this.expectedRevision = sourceRevision(source);
+      await this.assertUnchanged();
+    }
     return `Wrote ${relative}`;
   }
 
@@ -57,7 +109,7 @@ export class Workspace {
     const walk = async (directory: string, depth: number) => {
       if (depth > 8 || files.length >= 500) return;
       for (const entry of await readdir(directory, { withFileTypes: true })) {
-        if (ignored.has(entry.name) || entry.name.startsWith(".env") || entry.isSymbolicLink()) continue;
+        if (ignored.has(entry.name.toLowerCase()) || entry.name.toLowerCase().startsWith(".env") || entry.isSymbolicLink()) continue;
         const file = path.join(directory, entry.name);
         if (entry.isDirectory()) await walk(file, depth + 1);
         else if (files.length < 500) files.push(path.relative(this.root, file));
@@ -91,7 +143,7 @@ export class Workspace {
         description: "Create or replace a target project source file. No access to the harness.",
         parameters: z.object({ path: z.string(), content: z.string() }),
         skipPermission: true,
-        handler: async ({ path: file, content }) => { signal.throwIfAborted(); return this.write(file, content); },
+        handler: async ({ path: file, content }) => { signal.throwIfAborted(); return this.write(file, content, signal); },
       }),
     ];
   }

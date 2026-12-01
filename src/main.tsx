@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { activeStatuses, reviewers, type Run } from "../shared/types";
+import { SessionApp } from "./session-app";
 import "./styles.css";
 
 async function api<T>(url: string, body?: unknown): Promise<T> {
@@ -132,7 +133,7 @@ function App() {
       <p className="footnote">Uses your Copilot account and credits. For preparation, practice, or explicitly permitted interview use.</p>
     </aside>
     <main>
-      <header className="topbar"><span>LOCAL WORKSPACE</span><span className="local-dot">Copilot SDK</span></header>
+      <header className="topbar"><span>LOCAL WORKSPACE</span><a href="/sessions">Sessions →</a><span className="local-dot">Copilot SDK</span></header>
       {error && <div role="alert" className="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error">Dismiss</button></div>}
       {!run ? <section className="empty">
         <div className="eyebrow">PRINCIPAL ENGINEERING, IN PRACTICE</div>
@@ -194,4 +195,4 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode>{window.location.pathname.replace(/\/$/, "") === "/sessions" ? <SessionApp /> : <App />}</React.StrictMode>);

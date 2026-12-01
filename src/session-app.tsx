@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import type { BridgeRequest } from "../shared/bridge";
 import { sessionStages, stageNames, type FactorySession, type SessionAction, type SessionStage, type SessionView } from "../shared/sessions";
 import { activeStatuses, type Run } from "../shared/types";
 import "./session.css";
@@ -105,6 +106,8 @@ function SessionPanel({ id }: { id: string }) {
   const [copyText, setCopyText] = useState("");
   const [notes, setNotes] = useState("");
   const [feedback, setFeedback] = useState("");
+  const notesDirty = useRef(false);
+  const [remoteNotesChanged, setRemoteNotesChanged] = useState(false);
   const [objective, setObjective] = useState("");
   const [mode, setMode] = useState<"manual" | "yolo">("manual");
   const [maxRounds, setMaxRounds] = useState(1);
@@ -151,6 +154,11 @@ function SessionPanel({ id }: { id: string }) {
     const interval = setInterval(() => void refresh(), 1500);
     return () => { alive.current = false; epoch.current++; clearInterval(interval); };
   }, [endpoint]);
+  useEffect(() => {
+    if (view === undefined) return;
+    if (notesDirty.current) setRemoteNotesChanged(true);
+    else { setNotes(view.notes); setRemoteNotesChanged(false); }
+  }, [view?.notes]);
   useEffect(() => { if (view?.stage) setTab(view.stage); }, [view?.stage]);
   const revision = view?.revisions.at(-1);
   const cycle = view?.cycles.at(-1);
@@ -165,14 +173,21 @@ function SessionPanel({ id }: { id: string }) {
     if (cycle) setObjective(cycle.objective);
   }, [cycle?.number]);
 
-  async function act(action: SessionAction, after?: () => void) {
+  async function mutate(path: string, body: unknown, after?: () => void) {
     if (mutation.current) return;
     mutation.current = true; epoch.current++; setPending(true); setError(""); setNotice("");
     try {
-      const result = await api<SessionView>(`${endpoint}/actions`, action);
+      const result = await api<SessionView>(`${endpoint}${path}`, body);
       if (alive.current) { setView(result); after?.(); }
     } catch (failure) { if (alive.current) setError(message(failure)); }
     finally { mutation.current = false; if (alive.current) setPending(false); }
+  }
+  function act(action: SessionAction, after?: () => void) {
+    return mutate("/actions", action, after);
+  }
+  function decide(requestId: string, decision: "approve" | "reject") {
+    return mutate(`/bridge-requests/${encodeURIComponent(requestId)}/decision`,
+      decision === "approve" ? { decision, confirm: true } : { decision });
   }
   async function copy(kind: "context" | "launcher") {
     setNotice(""); setError("");
@@ -211,28 +226,49 @@ function SessionPanel({ id }: { id: string }) {
       <button key={stage} type="button" className={stage === tab ? "viewing" : ""} aria-current={view.stage === stage ? "step" : undefined} aria-pressed={tab === stage} onClick={() => setTab(stage)}>
         <span>0{index + 1}</span>{stageNames[stage]}<small>{view.stage === stage ? "Current stage" : "Inspect stage"}</small>
       </button>)}</nav>
-    <div className="session-tools">
-      <button onClick={() => void copy("context")}>Copy Copilot context</button>
-      <button onClick={() => void copy("launcher")}>Copy Wave launcher</button>
-      <small>Run the launcher from the factory directory. Context is a read-only bridge, not native chat integration.</small>
-    </div>
+    <section className="session-card session-copilot" aria-label="Work with Copilot">
+      <h2>Work with Copilot</h2>
+      <p>Use the real Copilot CLI in Wave to discuss this tool-connected live session. The connected CLI reads session context and publishes exchanges, notes, and specification drafts here; no context copy/paste is needed.</p>
+      <p className="session-activity">{view.copilot?.lastSeenAt ? <>Last Copilot tool activity <time dateTime={view.copilot.lastSeenAt}>{time(view.copilot.lastSeenAt)}</time></> : "Copilot has not connected"}</p>
+      <div className="session-tools">
+        <button className="session-primary" onClick={() => void copy("launcher")}>Copy Wave launcher</button>
+        <button onClick={() => void copy("context")}>Copy Copilot context</button>
+        <small>Run the launcher from the factory directory to open Wave and the connected CLI. Copy context is an optional fallback for an unconnected conversation.</small>
+      </div>
+      <p className="session-muted">The launcher selects this factory session by ID and names the Copilot conversation <code>devr-{id}</code>. Optionally add <code>--resume</code> to resume that named conversation instead of starting another. A saved activity time is not proof the CLI is currently connected.</p>
+    </section>
     {notice && <p role="status" className="session-notice">{notice}</p>}
     {copyText && <details className="session-card"><summary>Copyable command / context</summary><textarea aria-label="Copyable context or command" readOnly rows={5} value={copyText} onFocus={(event) => event.target.select()} /></details>}
     {(error || view.error || run?.error || view.projectRevisionError) && <div role="alert" className="session-error">{[error, view.error, run?.error, view.projectRevisionError].filter(Boolean).join("\n")}</div>}
     {view.application.status === "interrupted" && <div className="session-warning"><strong>Application state unknown after host restart.</strong><p>The host cannot stop this formerly managed process on your behalf. Stop it yourself in your external shell, verify it is stopped, then explicitly confirm below. This confirmation does not terminate a process.</p><button disabled={pending || !!view.operation || active} onClick={() => void act({ type: "acknowledge_project_stopped" })}>I confirm I stopped the interrupted application externally</button></div>}
     {(pending || view.operation || active) && <div role="status" className="session-notice">● {view.operation || (pending ? "Request in progress; agent responses can take time…" : `Engine ${readable(run!.status)}`)} · Evidence refreshes every 1.5 seconds.</div>}
+    {!!view.copilot?.requests.length && <section className="session-card session-bridge" aria-label="Copilot action requests">
+      <h2>Review Copilot action requests</h2>
+      <p>Requests alone never execute actions. Review the exact intent and bindings, then explicitly approve here. Casual conversation is not consent. The server pins each request to its source state, stage, contract, cycle, and run; approval never rebinds it to newer state.</p>
+      {view.copilot.requests.map((item) => <CopilotRequest key={`${item.id}:${item.basis}:${view.bridgeVersion ?? ""}`} request={item} version={view.bridgeVersion} pending={pending || !!view.operation} decide={decide} />)}
+    </section>}
     <div className="session-layout">
       <main className="session-card session-work" aria-label="Session stage">
         <div className="session-section-heading"><h2>{stageNames[tab]}</h2><span className="session-kicker">{tab === view.stage ? "CURRENT STAGE" : "STAGE INSPECTOR"}</span></div>
         {tab === "consultation" && <>
-          <p>Capture outcomes, constraints, domain language, and unresolved questions. Text input only.</p>
+          <p>Discuss outcomes, constraints, domain language, and unresolved questions directly with Copilot in the Wave CLI. Try “Help me clarify the customer outcome and ask about missing constraints” or “Record our agreed consultation notes in this session.” Captured exchanges and notes appear here.</p>
+          <p className="session-muted">Optional fallback: enter text notes below and save them without a connected conversation.</p>
           <label htmlFor="intake-notes">Consultation notes / whiteboard text</label>
-          <textarea id="intake-notes" rows={12} maxLength={20000} value={notes} onChange={(event) => setNotes(event.target.value)} />
-          <button className="session-primary" disabled={locked || !["consultation", "generation", "architecture_review"].includes(view.stage) || approved || !notes.trim()} onClick={() => void act({ type: "intake", notes }, () => setTab("generation"))}>Save consultation</button>
+          <textarea id="intake-notes" rows={12} maxLength={20000} value={notes} onChange={(event) => {
+            setNotes(event.target.value); notesDirty.current = event.target.value !== view.notes;
+            if (!notesDirty.current) setRemoteNotesChanged(false);
+          }} />
+          {remoteNotesChanged && <div role="status" className="session-warning">Consultation notes changed remotely. Your unsent edits are preserved; review the latest saved notes before replacing or saving your draft.<details><summary>Latest saved consultation notes</summary><pre>{view.notes}</pre></details><button onClick={() => {
+            setNotes(view.notes); notesDirty.current = false; setRemoteNotesChanged(false);
+          }}>Replace my draft with latest saved notes</button></div>}
+          <button className="session-primary" disabled={locked || !["consultation", "generation", "architecture_review"].includes(view.stage) || approved || !notes.trim()} onClick={() => void act({ type: "intake", notes }, () => {
+            notesDirty.current = false; setRemoteNotesChanged(false); setTab("generation");
+          })}>Save consultation</button>
           <p className="session-muted">Saving notes does not generate a contract or start a build.</p>
         </>}
         {(tab === "generation" || tab === "architecture_review") && <>
-          <p>Architect generation uses persisted consultation notes and your feedback. Approval applies only to the numbered contract, never execution.</p>
+          <p>Ask Copilot in the same CLI conversation to draft or revise the architecture and publish the specification to this session. Review that draft here. Approval applies only to the numbered contract, never execution.</p>
+          <p className="session-muted">Optional separate-agent mode: Generate / Revise below invokes an SDK architect using persisted consultation notes and feedback. It is not required for direct CLI conversation.</p>
           <label htmlFor="architecture-feedback">Architecture feedback / answers to questions</label>
           <textarea id="architecture-feedback" rows={4} maxLength={12000} value={feedback} onChange={(event) => setFeedback(event.target.value)} />
           <button className="session-primary" disabled={locked || !view.notes.trim() || !["consultation", "generation", "architecture_review"].includes(view.stage) || approved} onClick={() => void act({ type: "generate", feedback }, () => setFeedback(""))}>{revision ? "Revise specification" : "Generate specification"}</button>
@@ -307,7 +343,7 @@ function SessionPanel({ id }: { id: string }) {
         {approved && <details className="session-reopen"><summary>Change the approved contract</summary><p>Contract changes require reopening and a new explicit approval, not a remediation side effect.</p><label htmlFor="reopen-reason">Reason to reopen specification</label><textarea id="reopen-reason" rows={3} value={reason} maxLength={12000} onChange={(event) => setReason(event.target.value)} /><button disabled={locked || !reason.trim() || runningApp || !!cycle?.assessment} onClick={() => void act({ type: "reopen_spec", reason }, () => setReason(""))}>Reopen specification</button></details>}
       </main>
       <aside className="session-card session-conversation">
-        <h2>Session record</h2><p className="session-muted">Persisted human, architect, and kaizen messages. No simulated progress.</p>
+        <h2>Session record</h2><p className="session-muted">Persisted human, Copilot, architect, and kaizen messages. Connected CLI exchanges and summaries are tool-reported records, not an automatic exact transcript. No simulated progress.</p>
         <div className="session-messages">{view.messages.length ? view.messages.map((item, index) => <article key={`${item.at}-${index}`}><div><strong>{item.author}</strong><time>{time(item.at)}</time></div><pre>{item.text}</pre></article>) : <p>No messages recorded.</p>}</div>
       </aside>
     </div>
@@ -323,6 +359,33 @@ function SessionPanel({ id }: { id: string }) {
       <details><summary>Adopted factory guidance ({view.guidance.length})</summary>{view.guidance.map((item) => <article key={item.id} className="session-inset"><h3>{item.title}</h3><pre>{item.guidance}</pre><small>{time(item.adoptedAt)}</small></article>)}</details>
     </section>
   </>;
+}
+
+function CopilotRequest({ request, version, pending, decide }: {
+  request: BridgeRequest; version?: string; pending: boolean;
+  decide: (id: string, decision: "approve" | "reject") => Promise<void>;
+}) {
+  const [consent, setConsent] = useState(false);
+  const unresolved = request.status === "pending";
+  const stale = !!version && request.basis !== version;
+  const hostExecution = ["build", "remediate", "start_project"].includes(request.action.type);
+  return <article className="session-inset session-bridge-request" aria-label={`Copilot request: ${request.action.type}`}>
+    <h3>{readable(request.action.type)}</h3>
+    <p className="session-kicker">Request {request.id} · {request.status}</p>
+    <h4>Copilot's exact reason</h4><pre>{request.reason}</pre>
+    <h4>Full requested action</h4><pre>{JSON.stringify(request.action, null, 2)}</pre>
+    <p className="session-path">Source state / contract binding: {request.basis}<br />Source project revision: {request.projectRevision || "None recorded"}<br />Run binding: {request.runId || "None recorded"}</p>
+    <p className="session-muted">Requested {time(request.at)}{request.resolvedAt && ` · Resolved ${time(request.resolvedAt)}`}</p>
+    {hostExecution && <p className="session-warning">Not a sandbox. Approving this request permits building, remediation, or starting generated code on this host. Agents may modify files, install dependencies, and execute generated scripts. Use a disposable environment for untrusted inputs.</p>}
+    {unresolved ? <>
+      {stale && <p className="session-warning">Expired request: session state changed. Ask Copilot to re-propose against the latest state. You can still reject this request.</p>}
+      {!version && <p className="session-warning">Session version unavailable. Approval is disabled until a current source binding is available.</p>}
+      <label className="session-checkbox"><input type="checkbox" checked={consent} disabled={pending || stale || !version} onChange={(event) => setConsent(event.target.checked)} />I approve this exact Copilot request: {request.action.type}, with the action and source bindings shown above.</label>
+      <button className="session-primary" disabled={pending || !consent || stale || !version} onClick={() => { setConsent(false); void decide(request.id, "approve"); }}>Approve Copilot request: {request.action.type}</button>
+      <button disabled={pending} onClick={() => { setConsent(false); void decide(request.id, "reject"); }}>Reject Copilot request: {request.action.type}</button>
+    </> : <p className="session-notice">Copilot request outcome: {request.status}. {request.status === "approved" ? "Approval recorded; inspect session evidence for the action result." : "This request grants no further execution."}</p>}
+    {request.error && <p role="alert" className="session-error">{request.error}</p>}
+  </article>;
 }
 
 function HistoricalRun({ id }: { id: string }) {

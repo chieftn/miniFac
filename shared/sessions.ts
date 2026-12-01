@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { SpecDraft } from "./specifications.js";
 import type { Run } from "./types.js";
+import type { BridgeRequest } from "./bridge.js";
 
 export const sessionStages = [
   "consultation", "generation", "architecture_review", "buildout",
@@ -44,7 +45,7 @@ export const sessionActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("next_cycle"), objective: text }),
 ]);
 export type SessionAction = z.infer<typeof sessionActionSchema>;
-export type SessionMessage = { at: string; author: "human" | "architect" | "kaizen" | "system"; text: string };
+export type SessionMessage = { at: string; author: "human" | "architect" | "kaizen" | "copilot" | "system"; text: string; origin?: "copilot" };
 export type SpecRevision = { number: number; at: string; draft: SpecDraft; approvedAt?: string; stale?: boolean };
 export type Assessment = { at: string; observations: string; outcome: "accepted" | "changes_requested"; commands: string; projectRevision: string };
 export type Cycle = {
@@ -66,8 +67,10 @@ export type FactorySession = {
   createdAt: string; updatedAt: string; projectPath?: string;
   revisions: SpecRevision[]; cycles: Cycle[]; messages: SessionMessage[]; improvements: Improvement[];
   operation?: string; error?: string; application: ProjectApplication;
+  copilot?: { lastSeenAt: string; requests: BridgeRequest[] };
 };
 export type SessionView = FactorySession & {
   run?: Run; projectRevision?: string; projectRevisionError?: string;
   guidance: { id: string; title: string; guidance: string; adoptedAt: string }[];
+  bridgeVersion?: string;
 };

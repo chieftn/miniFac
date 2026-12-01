@@ -5,7 +5,7 @@ import type { Orchestrator } from "./orchestrator.js";
 import { Workspace } from "./workspace.js";
 import type { Sessions } from "./sessions.js";
 
-export function createApp(manager: Orchestrator, port: number, sessions?: Sessions) {
+export function createApp(manager: Orchestrator, port: number, sessions?: Sessions, factoryRoot?: string) {
   const app = express();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   app.use((req, res, next) => {
@@ -19,11 +19,16 @@ export function createApp(manager: Orchestrator, port: number, sessions?: Sessio
     next();
   });
   app.use(express.json({ limit: "80kb" }));
-  app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  app.get("/api/health", (_req, res) => res.json({ ok: true, ...(factoryRoot ? { factoryRoot } : {}) }));
   if (sessions) {
     app.get("/api/sessions", (_req, res) => res.json(sessions.list()));
     app.post("/api/sessions", async (req, res) => res.status(201).json(await sessions.create(req.body)));
     app.get("/api/sessions/:id", async (req, res) => res.json(await sessions.view(req.params.id)));
+    app.get("/api/sessions/:id/bridge", async (req, res) => res.json(await sessions.bridge(req.params.id)));
+    app.post("/api/sessions/:id/bridge", async (req, res) => res.json(await sessions.bridgeCommand(req.params.id, req.body)));
+    app.post("/api/sessions/:id/bridge-requests/:requestId/decision", async (req, res) => {
+      res.json(await sessions.bridgeDecision(req.params.id, req.params.requestId, req.body));
+    });
     app.post("/api/sessions/:id/actions", async (req, res) => res.json(await sessions.action(req.params.id, req.body)));
     app.get("/api/sessions/:id/context", async (req, res) => res.json(await sessions.context(req.params.id)));
     app.get("/api/sessions/:id/files", async (req, res) => {

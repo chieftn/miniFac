@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createFactoryMcp } from "../scripts/factory-mcp.js";
+import { factoryMcpConfig, wavePlan } from "../scripts/wave.js";
+import { Store } from "../server/store.js";
+import { SessionStore } from "../server/session-store.js";
+import { Sessions } from "../server/sessions.js";
+import { Orchestrator } from "../server/orchestrator.js";
+import { FactoryGuidance, GuidedDriver } from "../server/factory-guidance.js";
+import { createApp, errorHandler } from "../server/app.js";
+import type { AgentDriver } from "../server/agents.js";
+import { sampleSpecification } from "./spec-fixture.js";
+
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devr-bridge-"));
+  const roles: string[] = [];
+  const guidance = new FactoryGuidance(path.join(root, "guidance.json"));
+  const raw: AgentDriver = {
+    async execute(request) {
+      roles.push(request.role);
+      if (["implementation", "remediation"].includes(request.role)) {
+        const tool = request.tools.find((item) => item.name === "project_write")!;
+        await tool.handler!({ path: "package.json", content: JSON.stringify({ scripts: { test: "node --test", build: "node --check service.cjs", start: "node service.cjs" } }) },
+          { sessionId: "test", toolCallId: "test", toolName: "project_write", arguments: {} });
+        await tool.handler!({ path: "service.cjs", content: "console.log('fixture');\n" },
+          { sessionId: "test", toolCallId: "test", toolName: "project_write", arguments: {} });
+        return request.schema.parse({ summary: "Implemented fixture", runInstructions: "npm start" });
+      }
+      assert.ok(["security", "performance", "correctness", "maintainability"].includes(request.role),
+        "Conversational architecture and kaizen must not invoke separate SDK agents");
+      return request.schema.parse({ summary: "Fixture source inspected", findings: [] });
+    },
+    async close() {},
+  };
+  const driver = new GuidedDriver(raw, guidance);
+  const manager = new Orchestrator(new Store(path.join(root, "runs")), driver, path.join(root, "projects"), async () => ({ exitCode: 0, output: "Fixture checks" }));
+  const sessions = new Sessions(new SessionStore(path.join(root, "sessions")), manager, driver, guidance);
+  const view = await sessions.create({ title: "Conversation-first service" });
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const app = createApp(manager, port, sessions);
+  app.use(errorHandler);
+  const http = app.listen(port, "127.0.0.1");
+  await new Promise<void>((resolve) => http.once("listening", resolve));
+  t.after(async () => {
+    await sessions.close(); await manager.close();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const mcp = createFactoryMcp(base, view.id);
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const client = new Client({ name: "factory-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await mcp.close(); });
+  async function tool(name: string, args: Record<string, unknown> = {}) {
+    const response = await client.callTool({ name, arguments: args });
+    const text = (response.content as { type: string; text?: string }[]).find((item) => item.type === "text")?.text ?? "";
+    if (response.isError) throw new Error(text);
+    return JSON.parse(text);
+  }
+  const state = () => sessions.bridge(view.id);
+  const confirm = async (id: string, approve = true) => {
+    const response = await fetch(`${base}/api/sessions/${view.id}/bridge-requests/${id}/decision`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(approve ? { decision: "approve", confirm: true } : { decision: "reject" }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  };
+  return { root, view, sessions, manager, roles, guidance, base, client, tool, state, confirm };
+}
+test("the real MCP protocol drives consultation, specification, gated buildout and collaborative kaizen", async (t) => {
+  const f = await fixture(t);
+  const tools = await f.client.listTools();
+  assert.ok(tools.tools.some((tool) => tool.name === "factory_request_action"));
+  assert.ok(!tools.tools.some((tool) => /execute|approve_action/.test(tool.name)));
+  let live = await f.tool("factory_session");
+  assert.equal(live.stage, "consultation");
+  const guide = await f.tool("factory_architecture_guide");
+  assert.match(guide.instructions, /CANONICAL SKILL PROCEDURES/);
+  assert.deepEqual(guide.sourceIds, ["D1"]);
+  let result = await f.tool("factory_record_exchange", {
+    expectedVersion: live.version, userMessage: "Build a small validated greeting API.",
+    assistantMessage: "We will use a stateless Node service; no database.", consultation: "Build a small validated greeting API. No database.",
+  });
+  assert.equal((await f.sessions.view(f.view.id)).notes, "Build a small validated greeting API. No database.");
+  result = await f.tool("factory_begin_specification", { expectedVersion: result.version });
+  assert.equal(result.stage, "generation");
+  result = await f.tool("factory_publish_specification", { expectedVersion: result.version, specification: sampleSpecification() });
+  assert.equal(result.stage, "architecture_review");
+  assert.equal(f.roles.length, 0);
+  await f.tool("factory_request_action", { expectedVersion: result.version, reason: "Please review revision 1.", action: { type: "approve_spec", revision: 1 } });
+  let state = await f.state();
+  let request = state.session.copilot!.requests.at(-1)!;
+  assert.equal(state.session.revisions[0].approvedAt, undefined);
+  assert.equal(state.session.projectPath, undefined);
+  await f.confirm(request.id);
+  live = await f.tool("factory_session");
+  assert.ok(live.specification.approvedAt);
+  await f.tool("factory_request_action", {
+    expectedVersion: live.version, reason: "Implement the agreed spec in manual mode.",
+    action: { type: "build", mode: "manual", maxRounds: 1, maxMinutes: 2, objective: "Implement the approved API" },
+  });
+  state = await f.state();
+  request = state.session.copilot!.requests.at(-1)!;
+  assert.equal(f.roles.length, 0, "requesting buildout must not execute it");
+  const built = await f.confirm(request.id);
+  await f.manager.wait(built.run.id);
+  live = await f.tool("factory_session");
+  assert.equal(live.build.status, "completed");
+  assert.equal(live.cycle.assessment, undefined);
+  assert.equal(live.stage, "workbench_review");
+  assert.equal(Object.keys(live.build.reviews[0].reports).length, 4);
+  const evidence = await f.tool("factory_run_evidence");
+  assert.equal(evidence.id, live.build.id);
+  await f.tool("factory_request_action", { expectedVersion: live.version, reason: "The human wants to exercise the app.", action: { type: "inspect_run" } });
+  state = await f.state();
+  await f.confirm(state.session.copilot!.requests.at(-1)!.id);
+  live = await f.tool("factory_session");
+  await f.tool("factory_request_action", { expectedVersion: live.version, reason: "Record the human-supplied fixture observation.", action: {
+    type: "assess", commands: "Fixture-only external execution attestation", observations: "A human supplied this simulated observation for the deterministic test.", outcome: "changes_requested",
+  } });
+  state = await f.state();
+  assert.equal(state.session.cycles[0].assessment, undefined, "a proposal must not attest execution for the human");
+  await f.confirm(state.session.copilot!.requests.at(-1)!.id);
+  live = await f.tool("factory_session");
+  await assert.rejects(f.tool("factory_publish_improvement", { expectedVersion: live.version,
+    proposal: { title: "Premature lesson", evidence: "None", lesson: "Skipped discussion", guidance: "Should not be adopted", target: "factory" } }), /Discuss/);
+  result = await f.tool("factory_record_exchange", { expectedVersion: live.version, userMessage: "Why did we omit negative cases?",
+    assistantMessage: "The criteria were success-only. A reusable check may help; compare against next cycle evidence." });
+  result = await f.tool("factory_publish_improvement", { expectedVersion: result.version,
+    proposal: { title: "Failure-path criteria", evidence: "Human observation from cycle 1", lesson: "Success-only criteria miss failures",
+      guidance: "Ask for relevant rejection criteria and evaluate future review findings.", target: "factory" } });
+  live = await f.tool("factory_session");
+  assert.equal(f.guidance.list().length, 0);
+  await f.tool("factory_request_action", { expectedVersion: live.version, reason: "The human wants to adopt this reusable lesson.",
+    action: { type: "adopt_improvement", proposalId: live.improvements[0].id } });
+  state = await f.state();
+  await f.confirm(state.session.copilot!.requests.at(-1)!.id);
+  assert.equal(f.guidance.list().length, 1);
+  assert.equal(f.roles.some((role) => role.startsWith("session-") || role.startsWith("kaizen-")), false);
+});
+test("bridge writes are version-pinned and explicit approval cannot be fabricated or rebound to changed source", async (t) => {
+  const f = await fixture(t);
+  let state = await f.state();
+  const old = state.version;
+  for (const action of [
+    { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2, objective: "Bypass proposal", executionConsent: true },
+    { type: "approve_request", requestId: "invented" },
+  ]) {
+    const response = await fetch(`${f.base}/api/sessions/${f.view.id}/bridge`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "request", expectedVersion: old, reason: "Invalid caller-supplied authority", action }),
+    });
+    assert.equal(response.status, 400);
+  }
+  assert.equal((await f.sessions.view(f.view.id)).copilot!.requests.length, 0);
+  await f.tool("factory_record_exchange", { expectedVersion: old, userMessage: "A minimal service", assistantMessage: "Confirmed",
+    consultation: "A minimal service" });
+  await assert.rejects(f.tool("factory_publish_specification", { expectedVersion: old, specification: sampleSpecification() }), /Session changed/);
+  state = await f.state();
+  await f.tool("factory_publish_specification", { expectedVersion: state.version, specification: sampleSpecification() });
+  state = await f.state();
+  await f.tool("factory_request_action", { expectedVersion: state.version, reason: "Review this exact draft", action: { type: "approve_spec", revision: 1 } });
+  let request = (await f.state()).session.copilot!.requests.at(-1)!;
+  const invalid = await fetch(`${f.base}/api/sessions/${f.view.id}/bridge-requests/${request.id}/decision`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: "approve", confirm: false }),
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal((await f.sessions.view(f.view.id)).revisions[0].approvedAt, undefined);
+  await f.sessions.action(f.view.id, { type: "intake", notes: "Changed source design" });
+  await assert.rejects(f.confirm(request.id), /Session changed/);
+  assert.equal((await f.sessions.view(f.view.id)).revisions[0].approvedAt, undefined);
+  state = await f.state();
+  await f.tool("factory_publish_specification", { expectedVersion: state.version, specification: sampleSpecification() });
+  await f.sessions.action(f.view.id, { type: "approve_spec", revision: 2 });
+  const built = await f.sessions.action(f.view.id, { type: "build", executionConsent: true, mode: "manual", maxMinutes: 2, maxRounds: 0, objective: "Initial build" });
+  await f.manager.wait(built.run!.id);
+  await f.sessions.action(f.view.id, { type: "inspect_run" });
+  state = await f.state();
+  await f.tool("factory_request_action", { expectedVersion: state.version, reason: "Start the inspected source", action: { type: "start_project" } });
+  request = (await f.state()).session.copilot!.requests.at(-1)!;
+  await writeFile(path.join(built.projectPath!, "manual.cjs"), "console.log('manual change');");
+  await assert.rejects(f.confirm(request.id), /Session changed/);
+  assert.equal((await f.sessions.view(f.view.id)).application.status, "stopped");
+  assert.equal((await f.sessions.view(f.view.id)).copilot!.requests.at(-1)!.status, "failed");
+  state = await f.state();
+  await f.tool("factory_request_action", { expectedVersion: state.version, reason: "Try a fresh inspected request", action: { type: "start_project" } });
+  request = (await f.state()).session.copilot!.requests.at(-1)!;
+  await f.confirm(request.id, false);
+  assert.equal((await f.sessions.view(f.view.id)).copilot!.requests.at(-1)!.status, "rejected");
+  assert.equal((await f.sessions.view(f.view.id)).application.status, "stopped");
+});
+test("Wave's generated MCP configuration starts an actual stdio bridge without a model", async (t) => {
+  const f = await fixture(t);
+  const config = factoryMcpConfig(f.view.id, f.base).mcpServers["devr-factory"];
+  const transport = new StdioClientTransport({ command: config.command, args: config.args, cwd: config.cwd, stderr: "pipe" });
+  const client = new Client({ name: "launcher-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(transport);
+  const response = await client.callTool({ name: "factory_session", arguments: {} });
+  assert.equal(response.isError, undefined);
+  const live = JSON.parse((response.content as { text: string }[])[0].text);
+  assert.equal(live.id, f.view.id);
+  assert.equal(live.stage, "consultation");
+  const args = wavePlan(f.view, f.base)[1].args;
+  assert.ok(args.includes("--additional-mcp-config"));
+  assert.match(args.at(-1)!, /\.json$/);
+  assert.deepEqual(f.roles, []);
+  await assert.rejects(f.tool("factory_run_evidence", { runId: "11223344-1122-4122-8122-112233445566" }), /belonging/);
+});

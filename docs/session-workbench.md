@@ -4,7 +4,27 @@ The session is the durable collaboration around **one project/design engagement*
 
 ## Open the workbench
 
-Start the factory from this repository:
+### Startup session picker
+
+Install the native Wave widget once from this repository:
+
+```powershell
+npm run wave:install
+```
+
+In Wave's widget bar, click **Factory Sessions** once and leave that widget open. Wave reruns it when restoring your workspace on subsequent app starts. The picker lists saved sessions by title and stage; select a number, or **N** to create a new engagement. No session ID or copied launcher command is required. **R** refreshes the list and **Q** closes only the picker.
+
+Selection opens the guided web panel, the saved Copilot conversation, and a project-local shell (the factory directory before buildout). First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Reopening the same workspace from one picker asks before creating additional panes.
+
+If needed, the picker starts the factory in its own visible Wave terminal and waits for HTTP readiness. An already-running factory must identify this repository; a different checkout, outdated service or occupied port is reported, not killed or replaced. After upgrading from an older factory, restart that factory once. The picker never launches the generated application, authorizes a build, or starts a model turn.
+
+The installer adds only `devr-factory-sessions` to `~\.config\waveterm\widgets.json`, preserving other entries and backing up the original as `widgets.json.devr-backup`. Use `--config-dir <directory>` for a nondefault Wave configuration location, or `--print` to inspect the generated entry without installing. It does not change your default shell or make every terminal run the picker. Remove that one entry to uninstall; closing the widget stops automatic restoration. Wave has no supported external launch command for targeting an arbitrary command block, so initial activation is this one-time widget click, not a custom `Wave.exe` flag.
+
+From an existing Wave terminal, `npm run wave` opens the same picker. Use `--url http://127.0.0.1:4311` for another local factory port; install the widget with that option to persist the choice.
+
+### Direct session launcher / manual fallback
+
+Start the factory yourself when using a direct session ID:
 
 ```powershell
 npm run dev
@@ -16,7 +36,9 @@ Open `http://127.0.0.1:4310/sessions` and create a session. In a **Wave terminal
 npm run wave -- --session <session-id>
 ```
 
-The launcher uses documented `wsh web open` and `wsh run --cwd` commands. It requires Wave with `wsh` available, an already-running local factory, and an installed/authenticated Copilot CLI. It does not install software, alter Wave settings, start a model request, approve execution, or start the generated app. Arrange the created blocks using Wave's layout controls. Running the launcher again opens more blocks but does not create another factory session.
+The direct launcher uses documented `wsh web open` and `wsh run --cwd` commands. It requires Wave with `wsh` available, an already-running local factory, and an installed/authenticated Copilot CLI. It does not install software, alter Wave settings, start a model request, approve execution, or start the generated app. Arrange the created blocks using Wave's layout controls. Running the direct launcher again opens more blocks but does not create another factory session.
+
+The CLI starts with a session-bound MCP bridge supplied through `--additional-mcp-config`; no global Copilot configuration is changed. In that Copilot terminal, say **"Connect to my factory session and guide me through consultation."** Copilot can read the current stage, record discussion, publish drafts, and propose the next action. The adjacent panel reflects those tool-reported updates and presents exact actions for your confirmation.
 
 Before any project exists, the CLI and shell open in the factory directory. After buildout, rerun the launcher to open project-local blocks. Existing shells are never silently moved to another directory.
 
@@ -34,15 +56,15 @@ Use `--url http://127.0.0.1:4311` for another local factory port. Only loopback 
 
 | Stage | Human and agent interaction | Gate/output |
 | --- | --- | --- |
-| Consultation | Whiteboard, discuss and write with the interviewer outside the factory; supply the resulting design material as text. | Saved consultation notes. Image/file intake is not implemented in this surface. |
-| Generation | Architecture agent uses the canonical wingman instructions and relevant supplied skill procedures to turn the design into a structured specification. | An unapproved, versioned draft with evidence, contracts, tasks, assumptions and questions. |
+| Consultation | Whiteboard, discuss and write with Copilot in the real CLI; it records meaningful exchanges and an evolving design summary. Existing notes can also be supplied through the panel. | Saved, tool-reported discussion and consultation notes. Image/file intake is not implemented in the panel. |
+| Generation | The same CLI conversation reads canonical wingman instructions and applicable skill procedures, reports the Generation stage, and publishes a specification when asked. | An unapproved, versioned draft with evidence, contracts, tasks, assumptions and questions. |
 | Architecture review | Negotiate through feedback and regeneration; inspect the full contract and its blocking questions. | Explicit approval of the latest revision. This never grants host-execution consent. |
 | Buildout | Authorize an objective, execution mode, repair limit, and time limit. Worker implements the approved contract. | Actual source, command results, independent reviews and source-history snapshots. |
 | Workbench review | Inspect security, performance, correctness and maintainability reports against code. | Human-selected remediation in manual mode, or bounded remediation in YOLO mode. |
 | Run & assess | Launch/stop the generated application's `npm start`, or use the real project shell. Exercise the app and record commands and observations. | Human assessment tied to a source revision, separate from engine completion. |
 | Kaizen | Discuss evidence and root causes first. Only then explicitly request an improvement draft and choose whether to adopt it. | Project-specific lessons for spec negotiation or approved shared factory guidance; another cycle in the same project. |
 
-Generation, discussion and improvement drafting use the Copilot SDK and consume account credits. The Wave terminal hosts the separate interactive Copilot CLI; Wave AI is not substituted for it.
+In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews still use the factory's SDK engine. Both CLI model turns and SDK agents consume account credits; MCP reads/writes themselves do not start model calls. The panel's separate SDK generation/discussion controls remain available as a manual fallback, not the primary conversation. Wave AI is not substituted for Copilot.
 
 ## Bounded autonomy
 
@@ -72,7 +94,17 @@ Adopting a **specification** proposal records a lesson for the next negotiation;
 
 The guidance remains subordinate to the approved contract, permissions and human decisions. Its effectiveness is unverified until a subsequent cycle supplies evidence. The target is fewer preventable defects, not suppressed findings or weaker checks.
 
-## Copilot context bridge
+## Live Copilot bridge
+
+The launcher creates `.devr\session-mcp\<session-id>.json` with an absolute Node/TypeScript MCP command, the local factory URL, and this one session ID. Copilot receives `factory_session`, the canonical architecture guide, discussion recording, specification/improvement publishing, review evidence, and action-proposal tools. It has **no bridge tool for approving its own requests**.
+
+Copilot publishes drafts, not approvals. The panel shows each proposed action and its exact bounds or human-assessment text. Explicit confirmation uses the existing lifecycle controls; specification approval, host execution, human acceptance and guidance adoption remain distinct. Requests are bound to the session version, run and inspected source revision. If those change, the request fails rather than silently approving newer material; ask Copilot to reread and repropose. Reject requests you do not want.
+
+The activity indicator means **last MCP tool activity**, not that Copilot is continuously connected or currently reasoning. Discussion records are supplied by Copilot; the CLI's full transcript, keystrokes, tool approvals and attachments are not automatically captured. Reopen or resume the CLI through the launcher after changing its MCP configuration; an already-open CLI does not acquire the bridge automatically. Restart a previously running factory after upgrading its server code.
+
+This is a workflow boundary, not a capability sandbox. A CLI with broad shell/file permissions could bypass the workflow; do not grant it blanket approval to mutate factory state or execute generated code outside the human gates.
+
+### Optional snapshot fallback
 
 The launcher saves a point-in-time context handoff under `.devr\session-context\<session-id>.txt`. Ask the interactive Copilot CLI to read that file, or copy context from the session panel. Refresh live context from the factory directory with:
 
@@ -80,7 +112,7 @@ The launcher saves a point-in-time context handoff under `.devr\session-context\
 npm run wave -- --session <session-id> --context
 ```
 
-This includes the latest spec, review findings, observations and recent discussion. It is a read-only bridge, **not automatic synchronization of Copilot conversation history or tool approvals**. Decisions affecting the durable session are made through the session panel/API. Launching adjacent panes alone does not share state.
+This includes the latest spec, review findings, observations and recent discussion. It is a read-only snapshot fallback, not the live MCP connection. Launching adjacent panes without the MCP configuration does not share state.
 
 ## Persistence and trust
 

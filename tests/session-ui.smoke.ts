@@ -14,6 +14,7 @@ import { Orchestrator } from "../server/orchestrator.js";
 import { SessionStore } from "../server/session-store.js";
 import { Sessions } from "../server/sessions.js";
 import { Store } from "../server/store.js";
+import type { BridgeCommand, BridgeState } from "../shared/bridge.js";
 import type { SessionAction, SessionView } from "../shared/sessions.js";
 import type { Run } from "../shared/types.js";
 import { samplePackage } from "./spec-fixture.js";
@@ -166,6 +167,127 @@ async function assertEventually(check: () => boolean) {
   assert.equal(check(), true);
 }
 
+test("Copilot requests require exact UI consent, preserve bindings, and expire without fake connectivity", async (t) => {
+  const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+  await server.listen();
+  t.after(() => server.close());
+  const address = server.httpServer!.address();
+  assert.ok(address && typeof address !== "string");
+  const browser = await chromium.launch({ headless: true, ...(process.platform === "win32" ? { channel: "msedge" } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const at = "2026-01-01T12:00:00.000Z";
+  const version = "a".repeat(64);
+  const nextVersion = "b".repeat(64);
+  const view: SessionView = {
+    id: "bridge-ui", title: "Connected consultation", model: "", notes: "Bounded service",
+    stage: "consultation", createdAt: at, updatedAt: at, revisions: [],
+    cycles: [{ number: 1, objective: "Validate the contract", startedAt: at, runIds: [] }],
+    messages: [], improvements: [], guidance: [], application: { status: "stopped", output: "" },
+    bridgeVersion: version,
+  };
+  const decisions: { path: string; body: unknown }[] = [];
+  let rejectApproval = false;
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/sessions") return route.fulfill({ json: [view] });
+    if (url.pathname.endsWith("/decision")) {
+      assert.equal(route.request().method(), "POST");
+      const body = route.request().postDataJSON();
+      decisions.push({ path: url.pathname, body });
+      if (rejectApproval && body.decision === "approve") {
+        view.bridgeVersion = nextVersion;
+        return route.fulfill({ status: 409, json: { error: "Request expired on the server; ask Copilot to re-propose." } });
+      }
+      const request = view.copilot!.requests.find((item) => url.pathname.includes(`/${item.id}/`))!;
+      request.status = body.decision === "approve" ? "approved" : "rejected";
+      request.resolvedAt = at;
+      return route.fulfill({ json: structuredClone(view) });
+    }
+    assert.equal(route.request().method(), "GET", "requests must never use the legacy actions endpoint");
+    return route.fulfill({ json: structuredClone(view) });
+  });
+  await page.goto(`http://127.0.0.1:${address.port}/sessions?session=${view.id}`);
+  const connection = page.getByRole("region", { name: "Work with Copilot" });
+  await connection.getByText("Copilot has not connected", { exact: true }).waitFor();
+  view.copilot = { lastSeenAt: at, requests: [{
+    id: "request-build", at, basis: version, reason: "Implement only the agreed service boundary.",
+    projectRevision: "source-revision-a", runId: "bound-run-a", status: "pending",
+    action: { type: "build", mode: "manual", maxRounds: 1, maxMinutes: 5, objective: "Implement the bounded HTTP contract" },
+  }] };
+  view.messages.push({ at, author: "copilot", text: "Captured CLI consultation summary." });
+  const panel = page.getByRole("region", { name: "Copilot action requests" });
+  await panel.waitFor();
+  await connection.getByText(/^Last Copilot tool activity/).waitFor();
+  assert.equal(await connection.getByText("Copilot has not connected", { exact: true }).count(), 0);
+  assert.equal(await connection.getByText(/actively connected|Copilot is connected/i).count(), 0);
+  await page.getByText("Captured CLI consultation summary.", { exact: true }).waitFor();
+  await panel.getByText(view.copilot.requests[0].reason, { exact: true }).waitFor();
+  const structured = panel.locator("pre").nth(1);
+  assert.deepEqual(JSON.parse((await structured.textContent())!), view.copilot.requests[0].action);
+  assert.match((await panel.textContent())!, /source-revision-a/);
+  assert.match((await panel.textContent())!, /bound-run-a/);
+  assert.match((await panel.textContent())!, /Not a sandbox/);
+  const approve = panel.getByRole("button", { name: "Approve Copilot request: build", exact: true });
+  const consent = panel.getByLabel(/I approve this exact Copilot request/);
+  assert.equal(await approve.isDisabled(), true);
+  assert.deepEqual(decisions, []);
+  await consent.check();
+  assert.equal(await approve.isEnabled(), true);
+  view.copilot.requests[0].id = "replacement-build";
+  await panel.getByText(/Request replacement-build/).waitFor();
+  assert.equal(await consent.isChecked(), false, "replacement requests cannot inherit consent");
+  await consent.check();
+  await approve.click();
+  await panel.getByText(/Copilot request outcome: approved/).waitFor();
+  assert.deepEqual(decisions, [{
+    path: "/api/sessions/bridge-ui/bridge-requests/replacement-build/decision",
+    body: { decision: "approve", confirm: true },
+  }]);
+
+  view.copilot.requests = [{ ...view.copilot.requests[0], id: "stale-build", status: "pending", basis: nextVersion }];
+  await panel.getByText(/Expired request/).waitFor();
+  assert.equal(await approve.isDisabled(), true);
+  assert.equal(await consent.isDisabled(), true);
+  await panel.getByRole("button", { name: "Reject Copilot request: build", exact: true }).click();
+  await panel.getByText(/Copilot request outcome: rejected/).waitFor();
+  assert.deepEqual(decisions.at(-1), {
+    path: "/api/sessions/bridge-ui/bridge-requests/stale-build/decision", body: { decision: "reject" },
+  });
+
+  view.bridgeVersion = undefined;
+  view.copilot.requests = [{ ...view.copilot.requests[0], id: "unversioned-build", status: "pending", basis: version }];
+  await panel.getByText(/Session version unavailable/).waitFor();
+  assert.equal(await approve.isDisabled(), true);
+  view.bridgeVersion = version;
+  await panel.getByText(/Session version unavailable/).waitFor({ state: "hidden" });
+  await consent.check();
+  view.copilot.requests[0].basis = nextVersion;
+  await panel.getByText(/Expired request/).waitFor();
+  view.copilot.requests[0].basis = version;
+  await panel.getByText(/Expired request/).waitFor({ state: "hidden" });
+  assert.equal(await consent.isChecked(), false, "a changed basis cannot inherit consent");
+  await consent.check();
+  rejectApproval = true;
+  await approve.click();
+  await page.getByRole("alert").getByText("Request expired on the server; ask Copilot to re-propose.", { exact: true }).waitFor();
+  await panel.getByText(/Expired request/).waitFor();
+  assert.equal(await approve.isDisabled(), true);
+  assert.equal(view.copilot.requests[0].status, "pending");
+  assert.equal(await page.getByText("Engine: not started", { exact: true }).count(), 1);
+  await panel.getByRole("button", { name: "Reject Copilot request: build", exact: true }).click();
+  await panel.getByText(/Copilot request outcome: rejected/).waitFor();
+  view.copilot.requests[0].status = "failed";
+  view.copilot.requests[0].error = "Bound source revision no longer exists.";
+  await panel.getByText(/Copilot request outcome: failed/).waitFor();
+  await panel.getByRole("alert").getByText("Bound source revision no longer exists.", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(errors, []);
+});
+
 test("late session responses cannot replace a newly selected session", async (t) => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
   await server.listen();
@@ -211,7 +333,7 @@ test("late session responses cannot replace a newly selected session", async (t)
   assert.ok(page.url().endsWith("/sessions?session=fast"));
 });
 
-test("real sessions API drives the UI from consultation through an approved next cycle", async (t) => {
+test("real sessions API drives the UI through a next cycle and a tool-published bridge build", async (t) => {
   const root = path.resolve(`.session-ui-fixture-${randomUUID()}`);
   await mkdir(root);
   const calls: { role: string; instructions?: string }[] = [];
@@ -358,5 +480,91 @@ test("real sessions API drives the UI from consultation through an approved next
   await page.getByLabel("Architecture feedback / answers to questions").fill("Apply the adopted failure-path lesson without expanding scope.");
   await action("generate", page.getByRole("button", { name: "Revise specification", exact: true }));
   assert.match(calls.at(-1)?.instructions ?? "", /Human-approved factory guidance/);
+
+  const createdBridge = await page.request.post(`http://127.0.0.1:${port}/api/sessions`, {
+    data: { title: "Real tool-connected conversation", notes: "", model: "" },
+  });
+  assert.equal(createdBridge.status(), 201);
+  const bridgeSession = await createdBridge.json() as SessionView;
+  const bridgeEndpoint = `http://127.0.0.1:${port}/api/sessions/${bridgeSession.id}/bridge`;
+  const bridgeResponse = await page.request.get(bridgeEndpoint);
+  assert.equal(bridgeResponse.ok(), true);
+  let state = await bridgeResponse.json() as BridgeState;
+  await page.goto(`http://127.0.0.1:${port}/sessions?session=${bridgeSession.id}`);
+  const consultation = page.getByLabel("Consultation notes / whiteboard text", { exact: true });
+  await consultation.waitFor();
+  async function publish(command: BridgeCommand) {
+    const response = await page.request.post(bridgeEndpoint, { data: command });
+    assert.equal(response.ok(), true, await response.text());
+    state = await response.json() as BridgeState;
+  }
+  const architectCalls = calls.filter((call) => call.role === "session-architect").length;
+  await publish({
+    type: "exchange", expectedVersion: state.version,
+    userMessage: "Draft a bounded greeting service from our conversation.",
+    assistantMessage: "We agreed to validate greeting input and record failure-path evidence.",
+    consultation: "Tool-reported agreement: build a bounded greeting service with input validation.",
+  });
+  await page.waitForFunction(() => (document.querySelector("#intake-notes") as HTMLTextAreaElement)?.value === "Tool-reported agreement: build a bounded greeting service with input validation.");
+  await consultation.fill("My unsent consultation clarification");
+  await publish({
+    type: "exchange", expectedVersion: state.version,
+    userMessage: "Record the failure-path requirement too.",
+    assistantMessage: "The updated consultation summary now includes rejection behavior.",
+    consultation: "Latest tool-reported agreement: validate greeting input and reject invalid requests.",
+  });
+  await page.getByText(/Consultation notes changed remotely/).waitFor();
+  assert.equal(await consultation.inputValue(), "My unsent consultation clarification");
+  await page.getByText("Latest saved consultation notes", { exact: true }).click();
+  await page.getByText("Latest tool-reported agreement: validate greeting input and reject invalid requests.", { exact: true }).waitFor();
+  await publish({ type: "specification", expectedVersion: state.version, specification: samplePackage().specification });
+  assert.equal(calls.filter((call) => call.role === "session-architect").length, architectCalls,
+    "publishing from the CLI conversation must not invoke a separate architect");
+  await publish({
+    type: "request", expectedVersion: state.version, action: { type: "approve_spec", revision: 1 },
+    reason: "Confirm the exact greeting contract discussed in this CLI conversation.",
+  });
+  assert.equal(state.session.revisions[0].approvedAt, undefined);
+  assert.equal(state.session.run, undefined);
+  await page.goto(`http://127.0.0.1:${port}/sessions?session=${bridgeSession.id}`);
+  const panel = page.getByRole("region", { name: "Copilot action requests" });
+  await panel.getByRole("button", { name: "Approve Copilot request: approve_spec", exact: true }).waitFor();
+  await page.getByText("We agreed to validate greeting input and record failure-path evidence.", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Work with Copilot" }).getByText(/^Last Copilot tool activity/).waitFor();
+  async function confirmBridge(type: "approve_spec" | "build") {
+    const request = panel.getByRole("article", { name: `Copilot request: ${type}`, exact: true });
+    const button = request.getByRole("button", { name: `Approve Copilot request: ${type}`, exact: true });
+    assert.equal(await button.isDisabled(), true);
+    await request.getByLabel(/I approve this exact Copilot request/).check();
+    const [response] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/decision") && response.request().method() === "POST"),
+      button.click(),
+    ]);
+    assert.deepEqual(response.request().postDataJSON(), { decision: "approve", confirm: true });
+    assert.equal(response.ok(), true, await response.text());
+    return response.json() as Promise<SessionView>;
+  }
+  view = await confirmBridge("approve_spec");
+  assert.ok(view.revisions[0].approvedAt);
+  assert.equal(view.run, undefined);
+  state = await (await page.request.get(bridgeEndpoint)).json() as BridgeState;
+  await publish({
+    type: "request", expectedVersion: state.version, reason: "Build only the exact approved greeting contract with manual review.",
+    action: { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 5, objective: "Implement the agreed greeting boundary" },
+  });
+  assert.equal(state.session.run, undefined, "a tool request alone cannot start a run");
+  await panel.getByRole("button", { name: "Approve Copilot request: build", exact: true }).waitFor();
+  view = await confirmBridge("build");
+  assert.equal(view.run?.execution?.mode, "manual");
+  assert.equal(view.run?.execution?.maxMinutes, 5);
+  await manager.wait(view.run!.id);
+  await page.getByText("Engine: completed", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Workbench review", exact: true }).waitFor();
+  await page.getByRole("heading", { name: /correctness · 0 findings/ }).waitFor();
+  view = await sessions.view(bridgeSession.id);
+  assert.equal(view.stage, "workbench_review");
+  assert.equal(view.copilot?.requests.every((request) => request.status === "approved"), true);
+  assert.ok(view.run?.checks.length);
+  assert.equal(view.cycles[0].assessment, undefined, "engine completion cannot manufacture human acceptance");
   assert.deepEqual(errors, []);
 });

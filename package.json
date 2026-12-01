@@ -7,6 +7,7 @@
     "dev": "tsx server/index.ts",
     "wingman": "tsx wingman/index.ts",
     "wave": "tsx scripts/wave.ts",
+    "wave:install": "tsx scripts/install-wave.ts",
     "agents:sync": "tsx scripts/sync-agents.ts",
     "architecture:sync": "tsx scripts/sync-agents.ts",
     "architecture:source": "tsx agents/architecture-wingman/scripts/source.ts",
@@ -21,6 +22,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@microsoft/copilot-sdk": "2.0.2",
     "ajv": "^8.17.1",
     "express": "^5.1.0",

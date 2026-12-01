@@ -16,6 +16,9 @@ import { ProjectRunner } from "./project-runner.js";
 import { projectRevision } from "./project-history.js";
 import { Workspace } from "./workspace.js";
 import { wingmanInstructions } from "../wingman/prompt.js";
+import {
+  bridgeCommandSchema, bridgeDecisionSchema, type BridgeIntent, type BridgeRequest, type BridgeState,
+} from "../shared/bridge.js";
 
 const now = () => new Date().toISOString();
 const running = (session: FactorySession) => ["starting", "running", "interrupted"].includes(session.application.status);
@@ -76,11 +79,192 @@ export class Sessions {
       try { revision = await projectRevision(session.projectPath); }
       catch (error) { revisionError = error instanceof Error ? error.message : String(error); }
     }
-    return {
+    const view: SessionView = {
       ...session, run: this.run(session),
       projectRevision: revision, projectRevisionError: revisionError,
       guidance: this.guidance.list(),
     };
+    view.bridgeVersion = createHash("sha256").update(JSON.stringify({
+      stage: view.stage, notes: view.notes, messages: view.messages.length,
+      cycle: this.cycle(session), revision: view.revisions.at(-1), improvements: view.improvements,
+      run: view.run && { id: view.run.id, status: view.run.status, round: view.run.round },
+      application: { status: view.application.status, startedAt: view.application.startedAt },
+      projectRevision: view.projectRevision, projectRevisionError: view.projectRevisionError,
+      guidance: view.guidance,
+    })).digest("hex");
+    return view;
+  }
+  async bridge(id: string): Promise<BridgeState> {
+    const session = this.store.get(id);
+    session.copilot ??= { lastSeenAt: now(), requests: [] };
+    session.copilot.lastSeenAt = now();
+    this.store.save(session);
+    const view = await this.view(id);
+    return { version: view.bridgeVersion!, session: view };
+  }
+  private async requireBridgeVersion(id: string, version: string) {
+    const view = await this.view(id);
+    if (view.bridgeVersion !== version) throw new Error("Session changed. Read the live session again before publishing or proposing an action.");
+    return view;
+  }
+  async bridgeCommand(id: string, value: unknown): Promise<BridgeState> {
+    const command = bridgeCommandSchema.parse(value);
+    const session = this.store.get(id);
+    if (command.type === "request" && command.action.type === "cancel_build") {
+      if (session.operation) throw new Error("A session operation is already running.");
+    } else this.requireIdle(session);
+    session.operation = "copilot";
+    this.store.save(session);
+    try {
+      const current = await this.requireBridgeVersion(id, command.expectedVersion);
+      session.copilot ??= { lastSeenAt: now(), requests: [] };
+      session.copilot.lastSeenAt = now();
+      switch (command.type) {
+        case "begin_specification":
+          this.requireSpecEditable(session);
+          if (!session.notes.trim()) throw new Error("Record the consultation first.");
+          if (session.revisions.at(-1)?.approvedAt) throw new Error("Reopen the approved contract before drafting.");
+          session.stage = "generation";
+          break;
+        case "exchange": {
+          if (command.consultation !== undefined) {
+            this.requireSpecEditable(session);
+            if (session.revisions.at(-1)?.approvedAt) throw new Error("Reopen architecture review before changing approved inputs.");
+            if (command.consultation !== session.notes && session.revisions.length) session.revisions.at(-1)!.stale = true;
+            session.notes = command.consultation;
+          }
+          const author = session.stage === "kaizen" ? "kaizen" : ["consultation", "generation", "architecture_review"].includes(session.stage) ? "architect" : "copilot";
+          session.messages.push(
+            { at: now(), author: "human", text: command.userMessage, origin: "copilot" },
+            { at: now(), author, text: command.assistantMessage, origin: "copilot" },
+          );
+          break;
+        }
+        case "specification": {
+          this.requireSpecEditable(session);
+          this.requireNoApplication(session);
+          if (!session.notes.trim()) throw new Error("Record the consultation first.");
+          if (session.revisions.at(-1)?.approvedAt) throw new Error("Reopen the approved contract before publishing another draft.");
+          const draft = validateSpecDraft({
+            format: "devr-spec-draft", version: 1, sources: this.evidence(session), specification: command.specification,
+          });
+          session.revisions.push({ number: session.revisions.length + 1, at: now(), draft });
+          session.stage = "architecture_review";
+          session.messages.push({ at: now(), author: "architect", origin: "copilot",
+            text: `Copilot published specification revision ${session.revisions.length}. It is a draft, not approval or execution consent.` });
+          break;
+        }
+        case "improvement": {
+          this.requireAssessment(session);
+          if (!session.messages.some((entry) => entry.author === "kaizen" && entry.at >= this.cycle(session).assessment!.at)) {
+            throw new Error("Discuss lessons before publishing an improvement draft.");
+          }
+          session.improvements.push({ ...command.proposal, id: randomUUID(), at: now(),
+            cycle: this.cycle(session).number, status: "proposed" });
+          session.messages.push({ at: now(), author: "kaizen", origin: "copilot",
+            text: `Copilot proposed an improvement: ${command.proposal.title}. No guidance was adopted.` });
+          break;
+        }
+        case "request": {
+          this.validateBridgeIntent(session, command.action);
+          const existing = session.copilot.requests.find((item) => item.status === "pending" &&
+            item.basis === command.expectedVersion && JSON.stringify(item.action) === JSON.stringify(command.action));
+          if (!existing) {
+            if (session.copilot.requests.filter((item) => item.status === "pending").length >= 10) throw new Error("Resolve pending Copilot requests before adding more.");
+            session.copilot.requests.push({
+              id: randomUUID(), at: now(), basis: command.expectedVersion, reason: command.reason,
+              action: command.action, projectRevision: current.projectRevision, runId: current.run?.id, status: "pending",
+            });
+          }
+          break;
+        }
+      }
+      delete session.error;
+    } finally {
+      delete session.operation;
+      this.store.save(session);
+    }
+    return this.bridge(id);
+  }
+  private validateBridgeIntent(session: FactorySession, action: BridgeIntent) {
+    const stage = session.stage;
+    const latest = session.revisions.at(-1);
+    const run = this.run(session);
+    switch (action.type) {
+      case "approve_spec":
+        if (stage !== "architecture_review" || !latest || latest.number !== action.revision || latest.stale || latest.approvedAt) throw new Error("Choose the latest fresh, unapproved specification.");
+        if (latest.draft.specification.openQuestions.some((question) => question.blocking)) throw new Error("Resolve blocking questions before requesting approval.");
+        break;
+      case "build":
+        if (!latest?.approvedAt || this.cycle(session).specificationRevision !== latest.number || this.cycle(session).assessment) throw new Error("Approve the current specification before requesting buildout.");
+        break;
+      case "remediate":
+        if (run?.status !== "awaiting_remediation") throw new Error("Remediation requires a paused review.");
+        break;
+      case "reopen_spec":
+        if (!latest?.approvedAt || this.cycle(session).assessment) throw new Error("An approved contract in the current cycle is required.");
+        break;
+      case "inspect_run":
+        if (!run || !["buildout", "workbench_review"].includes(stage)) throw new Error("Inspect a stopped buildout first.");
+        break;
+      case "start_project": case "assess":
+        if (stage !== "run_assess") throw new Error("This action belongs to Run & Assess.");
+        break;
+      case "adopt_improvement":
+        this.requireAssessment(session);
+        if (!session.improvements.some((item) => item.id === action.proposalId && item.status === "proposed" && item.cycle === this.cycle(session).number)) throw new Error("Choose a current-cycle improvement proposal.");
+        break;
+      case "next_cycle":
+        this.requireAssessment(session);
+        break;
+      case "cancel_build":
+        if (!run) throw new Error("No buildout exists.");
+        break;
+      case "stop_project": break;
+    }
+  }
+  async bridgeDecision(id: string, requestId: string, value: unknown) {
+    const decision = bridgeDecisionSchema.parse(value);
+    const session = this.store.get(id);
+    const request = session.copilot?.requests.find((item) => item.id === requestId);
+    if (!request || request.status !== "pending") throw new Error("Choose a pending Copilot request.");
+    if (session.operation) throw new Error("A session operation is already running.");
+    if (decision.decision === "reject") {
+      request.status = "rejected"; request.resolvedAt = now(); this.store.save(session);
+      return this.view(id);
+    }
+    if (request.action.type !== "cancel_build") this.requireIdle(session);
+    session.operation = "confirming_copilot_request";
+    this.store.save(session);
+    try {
+      await this.requireBridgeVersion(id, request.basis);
+      this.validateBridgeIntent(session, request.action);
+      if (request.action.type === "cancel_build") {
+        this.manager.cancel(request.runId!);
+        await this.manager.wait(request.runId!);
+      } else await this.apply(session, this.bridgeAction(request));
+      request.status = "approved";
+      delete request.error;
+      this.message(session, "human", `Confirmed Copilot request ${request.id}: ${request.action.type}.`);
+    } catch (error) {
+      request.status = "failed";
+      request.error = error instanceof Error ? error.message : String(error);
+      throw error;
+    } finally {
+      request.resolvedAt = now();
+      delete session.operation;
+      this.store.save(session);
+    }
+    return this.view(id);
+  }
+  private bridgeAction(request: BridgeRequest): SessionAction {
+    switch (request.action.type) {
+      case "build": return { ...request.action, executionConsent: true, expectedRevision: request.projectRevision };
+      case "remediate": case "start_project":
+        if (!request.projectRevision) throw new Error("No inspected project revision is bound to this request.");
+        return { ...request.action, executionConsent: true, expectedRevision: request.projectRevision };
+      default: return request.action;
+    }
   }
   async create(value: unknown) {
     const input = createSessionSchema.parse(value);

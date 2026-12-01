@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createServer, type AddressInfo } from "node:net";
@@ -75,6 +75,10 @@ async function build(f: Awaited<ReturnType<typeof prepared>>, mode = "manual") {
     type: "build", mode, maxRounds: 1, maxMinutes: 2, objective: "Implement approved behavior", executionConsent: true,
     expectedRevision: f.view.projectRevision,
   });
+  assert.ok(view.projectPath);
+  assert.equal((await stat(view.projectPath)).isDirectory(), true);
+  const saved = JSON.parse(await readFile(path.join(f.store.directory, `${view.id}.json`), "utf8"));
+  assert.equal(saved.projectPath, view.projectPath, "persist the project folder as soon as buildout starts, before waiting for completion");
   await f.manager.wait(view.run!.id);
   f.view = await f.sessions.view(view.id);
   return f.view;
@@ -261,6 +265,7 @@ test("session API preserves local trust boundaries and exposes a read-only Copil
   assert.match(context.content, /A local greeting service/);
   assert.equal(f.raw.calls.length, 1);
   const plan = wavePlan(f.view, base);
+  assert.equal(plan.length, 2, "direct launch opens only the panel and Copilot");
   assert.equal(plan[0].args[2], `${base}/sessions?session=${f.view.id}`);
   assert.ok(plan[1].args.includes("copilot"));
   assert.ok(wavePlan(f.view, base, true)[1].args.includes("--resume"));

@@ -6,9 +6,13 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { ensureFactory, probeFactory, runPicker } from "../scripts/wave-picker.js";
-import { factoryRoot, openWorkspace, savedConversationId, waveProcess, type WaveCommand } from "../scripts/wave.js";
+import { factoryRoot, openWorkspace, savedConversationId, terminalCopilot, wavePlan, waveProcess, type WaveCommand } from "../scripts/wave.js";
 import { factoryWidget, installWidget } from "../scripts/install-wave.js";
+import { watchProjectFolder } from "../scripts/wave-project.js";
 import type { SessionView } from "../shared/sessions.js";
 
 async function temporary(t: TestContext) {
@@ -117,6 +121,185 @@ test("picker reports failed launches and allows retry without creating another e
   assert.equal(f.sessions.length, 1);
   assert.ok(output.some((line) => line.includes("Wave could not create")));
 });
+test("temporary widget picker ends after selection and stays available when opening fails", async (t) => {
+  const f = await api(t);
+  f.sessions.push(session("Saved engagement"));
+  const answers = ["1", "", "1"];
+  const output: string[] = [];
+  let attempts = 0;
+  await runPicker(f.base, {
+    replaceBlockId: randomUUID(), ensure: async () => {}, print: (line) => output.push(line),
+    ask: async () => { assert.ok(answers.length, "successful selection must not prompt again"); return answers.shift()!; },
+    open: async () => { if (++attempts === 1) throw new Error("Copilot block failed"); },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(answers.length, 0);
+  assert.ok(output.some((line) => line.includes("Copilot block failed")));
+});
+test("the native picker hands over its terminal without another prompt after Copilot exits", async (t) => {
+  const f = await api(t);
+  f.sessions.push(session("Saved engagement"));
+  const answers = ["1"];
+  let opened = 0;
+  await runPicker(f.base, {
+    reuseTerminal: true, ensure: async () => {}, print: () => {},
+    ask: async () => { assert.ok(answers.length); return answers.shift()!; },
+    open: async () => { opened++; },
+  });
+  assert.equal(opened, 1);
+  assert.equal(answers.length, 0);
+});
+test("the picker releases its real readline input and raw mode before Copilot starts", async (t) => {
+  const f = await api(t);
+  f.sessions.push(session("Saved engagement"));
+  const input = Object.assign(new PassThrough(), {
+    isTTY: true, isRaw: false,
+    setRawMode(mode: boolean) { this.isRaw = mode; return this; },
+  });
+  const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+  t.after(() => { input.destroy(); output.destroy(); });
+  let answered = false;
+  output.on("data", (chunk) => {
+    if (!answered && chunk.toString().includes("Session: ")) {
+      answered = true;
+      assert.equal(input.isRaw, true);
+      setImmediate(() => input.write("1\r"));
+    }
+  });
+  let opened = false;
+  await runPicker(f.base, {
+    input, output, reuseTerminal: true, ensure: async () => {}, print: () => {},
+    open: async () => {
+      opened = true;
+      assert.equal(input.isRaw, false, "picker must not hold console raw mode while Copilot runs");
+      assert.equal(input.isPaused(), true, "picker must stop reading the shared console input");
+      assert.equal(input.listenerCount("keypress"), 0, "picker must remove its keypress handler");
+      await delay(5);
+      assert.equal(input.isPaused(), true);
+    },
+  });
+  assert.equal(opened, true);
+});
+test("a failed native handoff reports its error instead of reopening the closed input reader", async (t) => {
+  const f = await api(t);
+  f.sessions.push(session("Saved engagement"));
+  let questions = 0;
+  await assert.rejects(runPicker(f.base, {
+    reuseTerminal: true, ensure: async () => {}, print: () => {},
+    ask: async () => { questions++; return "1"; },
+    open: async () => { throw new Error("Copilot unavailable"); },
+  }), /Copilot unavailable/);
+  assert.equal(questions, 1);
+});
+test("only interactive children inherit prompt input and emit terminal-control output", { timeout: 15000 }, async (t) => {
+  const root = await temporary(t);
+  const source = pathToFileURL(path.join(factoryRoot, "scripts", "wave.ts")).href;
+  const payload = "\x1b[<35;33;18Mprompt text\r\n";
+  for (const interactive of [false, true]) {
+    const record = path.join(root, `stdin-${interactive}.json`);
+    const childScript = `let input = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", chunk => input += chunk); process.stdin.on("end", () => { require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ input })); process.stdout.write("\\x1b[6n"); }); process.stdin.resume();`;
+    const fixture = path.join(root, `parent-${interactive}.mjs`);
+    await writeFile(fixture, `import { runWaveCommand } from ${JSON.stringify(source)};
+await runWaveCommand({ command: process.execPath, args: ["-e", ${JSON.stringify(childScript)}, ${JSON.stringify(record)}] }, { interactive: ${interactive}, timeoutMs: 5000 });\n`);
+    const child = spawn(process.execPath, ["--import", "tsx", fixture], {
+      cwd: factoryRoot, stdio: ["pipe", "pipe", "pipe"], timeout: 10000,
+    });
+    let output = "";
+    let errors = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { errors += chunk; });
+    child.stdin.end(payload);
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject); child.once("close", resolve);
+    });
+    assert.equal(code, 0, errors);
+    assert.equal(JSON.parse(await readFile(record, "utf8")).input, interactive ? payload : "");
+    assert.equal(output, interactive ? "\x1b[6n" : "", "background Wave commands must not write terminal queries into Copilot's UI");
+  }
+});
+test("native terminal opens the persisted project on launch or when it is created, once per opening", { timeout: 10000 }, async (t) => {
+  const root = await temporary(t);
+  const f = await api(t);
+  const view = session("Saved engagement");
+  f.sessions.push(view);
+  const directory = path.join(root, "project with spaces");
+  for (const existing of [false, true]) {
+    let finish!: () => void;
+    let started!: () => void;
+    let explored!: () => void;
+    const lifetime = new Promise<void>((resolve) => { finish = resolve; });
+    const copilotStarted = new Promise<void>((resolve) => { started = resolve; });
+    const explorerOpened = new Promise<void>((resolve) => { explored = resolve; });
+    const commands: WaveCommand[] = [];
+    const opening = openWorkspace(view, f.base, {
+      reuseTerminal: true, autoResume: true, pollMs: 5, stateRoot: path.join(root, "state"), copilotHome: path.join(root, "copilot"),
+      run: async (command) => {
+        commands.push(command);
+        if (["web", "setmeta"].includes(command.args[0])) return;
+        if (command.args[0] === "view") { explored(); return; }
+        started();
+        await lifetime;
+      },
+    });
+    try {
+      await copilotStarted;
+      if (!existing) {
+        await delay(20);
+        assert.equal(commands.some((command) => command.args[0] === "view"), false, "never open the factory directory as the project");
+        view.projectPath = directory;
+        await delay(20);
+        assert.equal(commands.some((command) => command.args[0] === "view"), false, "wait for the actual directory, not just its path");
+        await mkdir(directory);
+      }
+      await explorerOpened;
+      await delay(20);
+      assert.deepEqual(commands.filter((command) => command.args[0] === "view").map((command) => command.args), [["view", directory]]);
+      assert.equal(commands.some((command) => command.args[0] === "run"), false, "use the initialized terminal instead of creating another shell");
+      const copilot = commands.find((command) => !["web", "view", "setmeta"].includes(command.args[0]))!;
+      assert.ok(commandText(copilot.args).includes(view.id));
+    } finally { finish(); await opening; }
+  }
+});
+test("project explorer retries transient failures and stops watching when the CLI exits", async (t) => {
+  const directory = await temporary(t);
+  const warnings: string[] = [];
+  const controller = new AbortController();
+  let reads = 0;
+  let attempts = 0;
+  await watchProjectFolder({
+    signal: controller.signal, pollMs: 1, warn: (message) => warnings.push(message),
+    projectPath: async () => { if (++reads === 1) throw new Error("Factory restarting"); return directory; },
+    open: async () => { if (++attempts === 1) throw new Error("Wave not ready"); },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(warnings.length, 1);
+  const waiting = watchProjectFolder({
+    signal: controller.signal, pollMs: 10000, warn: assert.fail,
+    projectPath: async () => undefined, open: async () => assert.fail("no project exists"),
+  });
+  controller.abort();
+  await waiting;
+});
+test("widget handoff opens Copilot before replacing only its launcher with a real web block", async (t) => {
+  const root = await temporary(t);
+  const f = await api(t);
+  const view = session("Saved engagement");
+  f.sessions.push(view);
+  const replaceBlockId = randomUUID();
+  const options = { autoResume: true, stateRoot: root, copilotHome: path.join(root, "copilot"), replaceBlockId };
+  const commands: WaveCommand[] = [];
+  await openWorkspace(view, f.base, { ...options, run: async (command) => { commands.push(command); } });
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0].args[commands[0].args.indexOf("--") + 1], "copilot");
+  assert.deepEqual(commands[1].args, ["web", "open", "-r", replaceBlockId, `${f.base}/sessions?session=${view.id}`]);
+  const failed: WaveCommand[] = [];
+  await assert.rejects(openWorkspace(view, f.base, { ...options, run: async (command) => {
+    failed.push(command);
+    throw new Error("Could not launch Copilot");
+  } }), /Could not launch Copilot/);
+  assert.equal(failed.length, 1, "leave the picker intact if the Copilot launch command fails");
+  assert.throws(() => wavePlan(view, f.base, false, { replaceBlockId: "tab" }), /Invalid launcher block ID/);
+});
 test("automatic workspace opening migrates a saved named conversation and uses a stable ID on first use", async (t) => {
   const root = await temporary(t);
   const f = await api(t);
@@ -138,8 +321,10 @@ test("automatic workspace opening migrates a saved named conversation and uses a
     autoResume: true, stateRoot: path.join(root, "state"), copilotHome: home,
     run: async (command) => { commands.push(command); },
   });
-  assert.equal(commands.length, 3);
+  assert.equal(commands.length, 2, "launch only the web panel and Copilot, without an extra project shell");
+  assert.deepEqual(commands[0].args, ["web", "open", `${f.base}/sessions?session=${view.id}`]);
   const copilot = commands[1];
+  assert.equal(copilot.args[copilot.args.indexOf("--") + 1], "copilot");
   assert.equal(copilot.args[copilot.args.indexOf("--session-id") + 1], newerId);
   assert.equal(copilot.args.includes("--name"), false, "Copilot rejects renaming an existing session during --session-id resume");
   assert.equal(copilot.args[copilot.args.indexOf("--cwd") + 1], view.projectPath);
@@ -155,10 +340,11 @@ test("automatic workspace opening migrates a saved named conversation and uses a
   commands.length = 0;
   await openWorkspace(fresh, f.base, { autoResume: true, stateRoot: path.join(root, "state"), copilotHome: home,
     run: async (command) => { commands.push(command); } });
+  assert.equal(commands.length, 2, "a session without a project must not open a fallback shell");
   assert.equal(commands[1].args[commands[1].args.indexOf("--session-id") + 1], fresh.id);
   assert.equal(commands[1].args[commands[1].args.indexOf("--cwd") + 1], factoryRoot);
 });
-test("widget installation preserves other configuration, backs it up and restores the picker on Wave startup", async (t) => {
+test("widget installation preserves other configuration and installs a temporary picker", async (t) => {
   const root = await temporary(t);
   const directory = path.join(root, "wave-config");
   await mkdir(directory);
@@ -174,6 +360,7 @@ test("widget installation preserves other configuration, backs it up and restore
   assert.equal(meta["cmd:closeonexit"], false);
   assert.equal(meta.controller, "shell", "raw command blocks skip Wave's token exchange and environment initialization");
   assert.ok(widgetScript(meta).includes(path.join(factoryRoot, "scripts", "wave-picker.ts")));
+  assert.ok(widgetScript(meta).includes("--reuse-terminal"));
   await installWidget(directory, "http://127.0.0.1:4311");
   assert.equal(await readFile(`${file}.devr-backup`, "utf8"), original);
   assert.ok(widgetScript(JSON.parse(await readFile(file, "utf8"))["devr-factory-sessions"].blockdef.meta).includes("http://127.0.0.1:4311"));
@@ -223,4 +410,31 @@ test("Wave process wrapping preserves Windows paths, apostrophes and literal arg
   assert.match(commandText(launch.args), /; exit \$LASTEXITCODE$/);
   assert.deepEqual(waveProcess("/opt/my tools/node", args, "linux"), { command: "env", args: ["/opt/my tools/node", ...args] });
   assert.deepEqual(waveProcess("copilot", args, "win32"), { command: "copilot", args });
+  const terminal = terminalCopilot(["--session-id", "fixture", "--additional-mcp-config", "@C:\\repo's files\\mcp.json"], "C:\\repo's project", "win32");
+  assert.match(commandText(terminal.args), /Set-Location -LiteralPath 'C:\\repo''s project'/);
+  assert.match(commandText(terminal.args), /& 'copilot' '--session-id' 'fixture'/);
+  assert.ok(commandText(terminal.args).includes("'@C:\\repo''s files\\mcp.json'"));
+});
+test("the inline Windows Copilot launcher preserves project cwd and MCP arguments through PowerShell", { skip: process.platform !== "win32" }, async (t) => {
+  const root = await temporary(t);
+  const directory = path.join(root, "project's files");
+  await mkdir(directory);
+  const fixture = path.join(root, "capture.mjs");
+  await writeFile(fixture, "process.stdout.write(JSON.stringify({cwd: process.cwd(), args: process.argv.slice(2)}));\n");
+  await writeFile(path.join(root, "copilot.cmd"), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`);
+  const expected = ["--session-id", randomUUID(), "--additional-mcp-config", `@${path.join(directory, "bridge.json")}`];
+  const launch = terminalCopilot(expected, directory);
+  const child = spawn(launch.command, launch.args, {
+    cwd: root, env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}` },
+    stdio: ["ignore", "pipe", "pipe"], timeout: 15000,
+  });
+  let output = "";
+  let errors = "";
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  child.stderr.on("data", (chunk) => { errors += chunk; });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject); child.once("close", resolve);
+  });
+  assert.equal(code, 0, errors);
+  assert.deepEqual(JSON.parse(output), { cwd: directory, args: expected });
 });

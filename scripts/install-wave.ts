@@ -1,21 +1,19 @@
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
 import { factoryRoot, localBase } from "./wave.js";
 
 export function factoryWidget(base = "http://127.0.0.1:4310") {
   const args = [
-    fileURLToPath(import.meta.resolve("tsx/cli")), path.join(factoryRoot, "scripts", "wave-picker.ts"), "--url", localBase(base),
+    fileURLToPath(import.meta.resolve("tsx/cli")), path.join(factoryRoot, "scripts", "wave-picker.ts"), "--url", localBase(base), "--reuse-terminal",
   ];
   const quote = (value: string) => `'${value.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
   const launch = `${process.platform === "win32" ? "& " : ""}${[process.execPath, ...args].map(quote).join(" ")}`;
   return {
     icon: "industry", label: "Factory Sessions",
-    description: "Select a devr engagement; start its factory and open or resume its workspace.",
+    description: "Select a devr engagement; the picker becomes Copilot with its factory panel and project explorer.",
     blockdef: { meta: {
       view: "term", controller: "shell",
       "cmd:cwd": factoryRoot,
@@ -28,6 +26,37 @@ export function factoryWidget(base = "http://127.0.0.1:4310") {
     } },
   };
 }
+function ownsWidget(widget: any) {
+  const commandArgs = widget?.blockdef?.meta?.["cmd:args"];
+  const pickerPath = path.join(factoryRoot, "scripts", "wave-picker.ts");
+  const ownsPath = (text: unknown) => typeof text === "string" &&
+    (text.includes(pickerPath) || text.includes(pickerPath.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")));
+  const ownShell = ["cmd:initscript.pwsh", "cmd:initscript.sh", "cmd:initscript.zsh"].some((key) => ownsPath(widget?.blockdef?.meta?.[key]));
+  const ownCommand = Array.isArray(commandArgs) && commandArgs.some((arg, index) => {
+    if (typeof arg !== "string") return false;
+    return ownsPath(commandArgs[index - 1] === "-EncodedCommand" ? Buffer.from(arg, "base64").toString("utf16le") : arg);
+  });
+  return ownShell || ownCommand;
+}
+export async function removeWidget(directory: string) {
+  const file = path.join(directory, "widgets.json");
+  let original: string;
+  try { original = await readFile(file, "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+  const widgets = JSON.parse(original);
+  if (!widgets || typeof widgets !== "object" || Array.isArray(widgets)) throw new Error("Wave widgets.json must contain a JSON object; it was not changed.");
+  if (!widgets["devr-factory-sessions"]) return false;
+  if (!ownsWidget(widgets["devr-factory-sessions"])) throw new Error("An unrelated devr-factory-sessions widget was not removed.");
+  try { await copyFile(file, `${file}.devr-launcher-backup`, constants.COPYFILE_EXCL); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  delete widgets["devr-factory-sessions"];
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(widgets, null, 2)}\n`, { flag: "wx" });
+    await rename(temporary, file);
+  } finally { await rm(temporary, { force: true }); }
+  return true;
+}
 export async function installWidget(directory: string, base = "http://127.0.0.1:4310") {
   const file = path.join(directory, "widgets.json");
   let original: string | undefined;
@@ -37,17 +66,7 @@ export async function installWidget(directory: string, base = "http://127.0.0.1:
   if (!widgets || typeof widgets !== "object" || Array.isArray(widgets)) throw new Error("Wave widgets.json must contain a JSON object; it was not changed.");
   const widget = factoryWidget(base);
   const key = "devr-factory-sessions";
-  const commandArgs = widgets[key]?.blockdef?.meta?.["cmd:args"];
-  const pickerPath = path.join(factoryRoot, "scripts", "wave-picker.ts");
-  const ownsPath = (text: unknown) => typeof text === "string" &&
-    (text.includes(pickerPath) || text.includes(pickerPath.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")));
-  const ownShell = ["cmd:initscript.pwsh", "cmd:initscript.sh", "cmd:initscript.zsh"].some((keyName) => ownsPath(widgets[key]?.blockdef?.meta?.[keyName]));
-  const ownCommand = Array.isArray(commandArgs) && commandArgs.some((arg, index) => {
-    if (typeof arg !== "string") return false;
-    const text = commandArgs[index - 1] === "-EncodedCommand" ? Buffer.from(arg, "base64").toString("utf16le") : arg;
-    return ownsPath(text);
-  });
-  if (widgets[key] && !ownShell && !ownCommand) {
+  if (widgets[key] && !ownsWidget(widgets[key])) {
     throw new Error("A different devr-factory-sessions widget already exists; it was not overwritten.");
   }
   if (original !== undefined) {
@@ -64,14 +83,8 @@ export async function installWidget(directory: string, base = "http://127.0.0.1:
   return file;
 }
 async function main() {
-  const { values } = parseArgs({ options: {
-    "config-dir": { type: "string", default: path.join(os.homedir(), ".config", "waveterm") },
-    url: { type: "string", default: "http://127.0.0.1:4310" }, print: { type: "boolean" },
-  } });
-  if (values.print) { console.log(JSON.stringify({ "devr-factory-sessions": factoryWidget(values.url) }, null, 2)); return; }
-  console.log(`Installed: ${await installWidget(values["config-dir"]!, values.url)}`);
-  console.log("In Wave's widget bar, click Factory Sessions once. Leave the widget open; the picker runs again when Wave starts.");
-  console.log("Other widgets and Wave settings are unchanged. Existing widgets.json was backed up before the first change.");
+  const { installDevrMain } = await import("./install-devr.js");
+  await installDevrMain();
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

@@ -6,21 +6,31 @@ The session is the durable collaboration around **one project/design engagement*
 
 ### Startup session picker
 
-Install the native Wave widget once from this repository:
+Install the PowerShell command once from this repository:
 
 ```powershell
-npm run wave:install
+npm run devr:install
 ```
 
-In Wave's widget bar, click **Factory Sessions** once and leave that widget open. Wave reruns it when restoring your workspace on subsequent app starts. The picker lists saved sessions by title and stage; select a number, or **N** to create a new engagement. No session ID or copied launcher command is required. **R** refreshes the list and **Q** closes only the picker.
+Open a new PowerShell terminal **inside Wave**, then run this from any directory:
 
-Selection opens the guided web panel, the saved Copilot conversation, and a project-local shell (the factory directory before buildout). First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Reopening the same workspace from one picker asks before creating additional panes.
+```powershell
+devr
+```
+
+The picker lists saved sessions by title and stage; select a number, or **N** to create a new engagement. No session ID or copied launcher command is required. **R** refreshes the list and **Q** exits the picker, returning to PowerShell.
+
+Selection opens the guided factory panel and hands the terminal over to the saved Copilot conversation. No separate launcher pane or additional project shell remains. Reusing the initialized Wave terminal preserves its native Wave connection for the project explorer. Run `devr` in another Wave terminal to open another engagement; it does not switch an existing Copilot pane. First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Launch errors remain visible in the terminal.
+
+The session already persists `projectPath` when its first buildout creates the project folder. While the native Copilot terminal is running, a lightweight watcher checks the session list every 1.5 seconds and opens that actual directory through `wsh view`. An existing folder opens on session launch; a newly created folder opens when it becomes available. The watcher waits for a real directory, retries transient failures, and stops after successfully opening the explorer so it does not create duplicate panes. It also stops when Copilot exits. No project folder is invented or created just to populate the explorer. Reopening the session opens a new explorer for its saved folder; existing explorer panes are not reused or closed.
 
 If needed, the picker starts the factory in its own visible Wave terminal and waits for HTTP readiness. An already-running factory must identify this repository; a different checkout, outdated service or occupied port is reported, not killed or replaced. After upgrading from an older factory, restart that factory once. The picker never launches the generated application, authorizes a build, or starts a model turn.
 
-The installer adds only `devr-factory-sessions` to `~\.config\waveterm\widgets.json`, preserving other entries and backing up the original as `widgets.json.devr-backup`. Use `--config-dir <directory>` for a nondefault Wave configuration location, or `--print` to inspect the generated entry without installing. It does not change your default shell or make every terminal run the picker. Remove that one entry to uninstall; closing the widget stops automatic restoration. Wave has no supported external launch command for targeting an arbitrary command block, so initial activation is this one-time widget click, not a custom `Wave.exe` flag.
+The installer adds a marked `devr` function to the current-user, all-hosts startup profiles of installed PowerShell versions (Windows PowerShell and PowerShell 7 on Windows). It preserves unrelated profile content and encoding, backs up existing profiles as `<profile>.devr-backup`, and updates only its own marked block on subsequent installs. Existing unmanaged `devr` definitions or blocks owned by another checkout are not overwritten. Use `--profile <file>` to choose a profile explicitly, or `--print` to inspect the generated function without installing. Remove the marked block to uninstall. It does not change your default shell or automatically launch devr when a terminal opens.
 
-From an existing Wave terminal, `npm run wave` opens the same picker. Use `--url http://127.0.0.1:4311` for another local factory port; install the widget with that option to persist the choice.
+The old managed **Factory Sessions** button is removed from `~\.config\waveterm\widgets.json`; unrelated widgets are preserved and the pre-removal file is backed up as `widgets.json.devr-launcher-backup`. Already-open panes are not closed. Use `--config-dir <directory>` for a nondefault Wave configuration location. `npm run wave:install` remains a compatibility alias for the new installer.
+
+`devr --url http://127.0.0.1:4311` selects another local factory port; pass `--url` to the installer to persist that default. From a Wave terminal in this repository, `npm run wave` is a fallback using the same picker and project-folder watcher. Outside Wave, `devr` reports that native Wave context is required rather than opening a disconnected browser.
 
 ### Direct session launcher / manual fallback
 
@@ -30,17 +40,17 @@ Start the factory yourself when using a direct session ID:
 npm run dev
 ```
 
-Open `http://127.0.0.1:4310/sessions` and create a session. In a **Wave terminal**, from this repository, open its graphical panel, real Copilot CLI, and project shell:
+Open `http://127.0.0.1:4310/sessions` and create a session. In a **Wave terminal**, from this repository, open its graphical panel and real Copilot CLI:
 
 ```powershell
 npm run wave -- --session <session-id>
 ```
 
-The direct launcher uses documented `wsh web open` and `wsh run --cwd` commands. It requires Wave with `wsh` available, an already-running local factory, and an installed/authenticated Copilot CLI. It does not install software, alter Wave settings, start a model request, approve execution, or start the generated app. Arrange the created blocks using Wave's layout controls. Running the direct launcher again opens more blocks but does not create another factory session.
+The direct launcher uses documented `wsh web open` and `wsh view` commands and runs Copilot in the current terminal. It requires Wave with `wsh` available, an already-running local factory, and an installed/authenticated Copilot CLI. It does not install software, alter Wave settings, start a model request, approve execution, or start the generated app. Arrange the blocks using Wave's layout controls. Running the direct launcher again opens more blocks but does not create another factory session.
 
 The CLI starts with a session-bound MCP bridge supplied through `--additional-mcp-config`; no global Copilot configuration is changed. In that Copilot terminal, say **"Connect to my factory session and guide me through consultation."** Copilot can read the current stage, record discussion, publish drafts, and propose the next action. The adjacent panel reflects those tool-reported updates and presents exact actions for your confirmation.
 
-Before any project exists, the CLI and shell open in the factory directory. After buildout, rerun the launcher to open project-local blocks. Existing shells are never silently moved to another directory.
+Before any project exists, the CLI opens in the factory directory. After buildout, reopen it to start in the project directory. No additional project shell is opened; you can open one manually in Wave if needed. Existing terminals are never silently moved to another directory.
 
 On a later sitting, add `--resume` to resume the named Copilot CLI conversation instead of starting another one. Close its previous CLI process first; the factory session and its history exist independently of that CLI process.
 

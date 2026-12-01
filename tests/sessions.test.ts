@@ -274,7 +274,8 @@ test("session API preserves local trust boundaries and exposes a read-only Copil
   assert.throws(() => localBase("http://user:password@localhost:4310"), /loopback/);
   const command = ["--import", "tsx", path.resolve("scripts", "wave.ts"), "--session", f.view.id, "--url", base];
   const printed = await promisify(execFile)(process.execPath, [...command, "--print"]);
-  assert.equal(JSON.parse(printed.stdout)[0].args[2], `${base}/sessions?session=${f.view.id}`);
+  const printedPanel = JSON.parse(printed.stdout)[0].args;
+  assert.deepEqual(JSON.parse(printedPanel[printedPanel.indexOf("--pane") + 1]), { side: "left", url: `${base}/sessions?session=${f.view.id}` });
   const bridge = await promisify(execFile)(process.execPath, [...command, "--context"]);
   assert.match(bridge.stdout, /A local greeting service/);
   assert.equal(f.raw.calls.length, 1, "launcher inspection must not invoke a model");

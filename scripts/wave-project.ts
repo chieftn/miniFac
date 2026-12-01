@@ -7,6 +7,7 @@ export async function watchProjectFolder(options: {
   open: (directory: string) => Promise<void>;
   signal: AbortSignal;
   warn: (message: string) => void;
+  shouldRetry?: (error: unknown) => boolean;
   pollMs?: number;
 }) {
   let warned = false;
@@ -28,6 +29,10 @@ export async function watchProjectFolder(options: {
       }
     } catch (error) {
       if (options.signal.aborted) return;
+      if (options.shouldRetry?.(error) === false) {
+        options.warn(`Project explorer: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
       if (!warned) {
         options.warn(`Project explorer could not open yet; retrying: ${error instanceof Error ? error.message : String(error)}`);
         warned = true;

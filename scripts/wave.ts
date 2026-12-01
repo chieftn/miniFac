@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { FactorySession, SessionView } from "../shared/sessions.js";
 import { watchProjectFolder } from "./wave-project.js";
+import { createWaveLayout, waveLayoutCommand, WavePaneCreationUncertainError } from "./wave-layout.js";
 
 export type WaveCommand = { command: string; args: string[] };
 export const factoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,7 +59,10 @@ export function wavePlan(session: SessionView, base: string, resume = false, opt
     ...(options.replaceBlockId ? ["-r", options.replaceBlockId] : []),
     `${base}/sessions?session=${encodeURIComponent(session.id)}`] };
   if (options.reuseTerminal) {
-    return [panel, terminalCopilot(copilotArgs(session.id, resume, options.conversationId, options.stateRoot), session.projectPath ?? factoryRoot)];
+    return [
+      waveLayoutCommand({ side: "left", url: `${base}/sessions?session=${encodeURIComponent(session.id)}` }),
+      terminalCopilot(copilotArgs(session.id, resume, options.conversationId, options.stateRoot), session.projectPath ?? factoryRoot),
+    ];
   }
   const copilot: WaveCommand = { command, args: ["run", "--cwd", session.projectPath ?? factoryRoot, "--", "copilot",
       ...copilotArgs(session.id, resume, options.conversationId, options.stateRoot)] };
@@ -129,12 +133,18 @@ export async function openWorkspace(session: SessionView, base: string, options:
   const conversationId = options.autoResume ? await savedConversationId(session.id, options.copilotHome) : undefined;
   if (options.reuseTerminal) {
     const run = options.run ?? runWaveCommand;
+    const place = createWaveLayout({ wshCommand: waveCommand() });
     const plan = wavePlan(session, localBase(base), options.resume, { conversationId, stateRoot, reuseTerminal: true });
     await run({ command: waveCommand(), args: ["setmeta", `frame:title=Copilot - ${session.title}`] });
-    await run(plan[0]);
+    if (options.run) await options.run(plan[0]);
+    else {
+      const result = await place({ side: "left", url: `${localBase(base)}/sessions?session=${encodeURIComponent(session.id)}` });
+      if (!result.focusRestored) (options.warn ?? console.error)("Factory pane opened, but Wave could not return focus to Copilot.");
+    }
     const controller = new AbortController();
     const watcher = watchProjectFolder({
       signal: controller.signal, pollMs: options.pollMs, warn: options.warn ?? console.error,
+      shouldRetry: (error) => !(error instanceof WavePaneCreationUncertainError),
       projectPath: async () => {
         const sessions = await factoryGet<FactorySession[]>(base, "", controller.signal);
         const current = sessions.find((item) => item.id === session.id);
@@ -142,8 +152,14 @@ export async function openWorkspace(session: SessionView, base: string, options:
         return current.projectPath;
       },
       open: async (directory) => {
-        const command = { command: waveCommand(), args: ["view", directory] };
-        await (options.run ? options.run(command) : runWaveCommand(command, { signal: controller.signal, timeoutMs: 10000 }));
+        const command = waveLayoutCommand({ side: "right", directory });
+        if (options.run) await options.run(command);
+        else {
+          const result = await place({ side: "right", directory }, controller.signal);
+          if (!result.focusRestored && !controller.signal.aborted) {
+            (options.warn ?? console.error)("Project pane opened, but Wave could not return focus to Copilot.");
+          }
+        }
       },
     });
     const cwd = session.projectPath ?? factoryRoot;

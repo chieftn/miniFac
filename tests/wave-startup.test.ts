@@ -13,6 +13,7 @@ import { ensureFactory, probeFactory, runPicker } from "../scripts/wave-picker.j
 import { factoryRoot, openWorkspace, savedConversationId, terminalCopilot, wavePlan, waveProcess, type WaveCommand } from "../scripts/wave.js";
 import { factoryWidget, installWidget } from "../scripts/install-wave.js";
 import { watchProjectFolder } from "../scripts/wave-project.js";
+import type { WavePane } from "../scripts/wave-layout.js";
 import type { SessionView } from "../shared/sessions.js";
 
 async function temporary(t: TestContext) {
@@ -56,6 +57,10 @@ function session(title: string, updatedAt = "2026-01-01T00:00:00.000Z"): Session
 function commandText(args: string[]) {
   const encoded = args.indexOf("-EncodedCommand");
   return encoded < 0 ? args.join(" ") : Buffer.from(args[encoded + 1], "base64").toString("utf16le");
+}
+function layoutPane(command: WaveCommand): WavePane | undefined {
+  const index = command.args.indexOf("--pane");
+  return index < 0 ? undefined : JSON.parse(command.args[index + 1]);
 }
 const widgetScript = (meta: ReturnType<typeof factoryWidget>["blockdef"]["meta"]) =>
   "cmd:initscript.pwsh" in meta ? meta["cmd:initscript.pwsh"] : meta["cmd:initscript.sh"];
@@ -235,8 +240,8 @@ test("native terminal opens the persisted project on launch or when it is create
       reuseTerminal: true, autoResume: true, pollMs: 5, stateRoot: path.join(root, "state"), copilotHome: path.join(root, "copilot"),
       run: async (command) => {
         commands.push(command);
-        if (["web", "setmeta"].includes(command.args[0])) return;
-        if (command.args[0] === "view") { explored(); return; }
+        if (command.args[0] === "setmeta" || layoutPane(command)?.side === "left") return;
+        if (layoutPane(command)?.side === "right") { explored(); return; }
         started();
         await lifetime;
       },
@@ -245,17 +250,20 @@ test("native terminal opens the persisted project on launch or when it is create
       await copilotStarted;
       if (!existing) {
         await delay(20);
-        assert.equal(commands.some((command) => command.args[0] === "view"), false, "never open the factory directory as the project");
+        assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "never open the factory directory as the project");
         view.projectPath = directory;
         await delay(20);
-        assert.equal(commands.some((command) => command.args[0] === "view"), false, "wait for the actual directory, not just its path");
+        assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "wait for the actual directory, not just its path");
         await mkdir(directory);
       }
       await explorerOpened;
       await delay(20);
-      assert.deepEqual(commands.filter((command) => command.args[0] === "view").map((command) => command.args), [["view", directory]]);
+      assert.deepEqual(commands.map(layoutPane).filter(Boolean), [
+        { side: "left", url: `${f.base}/sessions?session=${view.id}` },
+        { side: "right", directory },
+      ]);
       assert.equal(commands.some((command) => command.args[0] === "run"), false, "use the initialized terminal instead of creating another shell");
-      const copilot = commands.find((command) => !["web", "view", "setmeta"].includes(command.args[0]))!;
+      const copilot = commands.find((command) => command.args[0] !== "setmeta" && !layoutPane(command))!;
       assert.ok(commandText(copilot.args).includes(view.id));
     } finally { finish(); await opening; }
   }

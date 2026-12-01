@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:devr:risk",
+  "title": "Architectural risk",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "description", "category", "driverIds", "likelihood", "impact", "assessmentRationale", "mitigation", "owner", "reviewTrigger", "residualRisk", "sourceIds", "status"],
+  "properties": {
+    "id": { "$ref": "#/$defs/id" },
+    "description": { "$ref": "#/$defs/text" },
+    "category": { "enum": ["technical", "delivery", "security", "operational", "business"] },
+    "driverIds": { "$ref": "#/$defs/ids" },
+    "likelihood": { "enum": ["low", "medium", "high", "unknown"] },
+    "impact": { "enum": ["low", "medium", "high", "unknown"] },
+    "assessmentRationale": { "$ref": "#/$defs/text" },
+    "mitigation": { "$ref": "#/$defs/text" },
+    "owner": { "$ref": "#/$defs/text" },
+    "reviewTrigger": { "$ref": "#/$defs/text" },
+    "residualRisk": { "$ref": "#/$defs/text" },
+    "sourceIds": { "$ref": "#/$defs/ids" },
+    "status": { "enum": ["open", "mitigated", "accepted"] }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$" },
+    "ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "text": { "type": "string", "minLength": 1, "maxLength": 5000 }
+  }
+}

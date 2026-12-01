@@ -1,0 +1,41 @@
+{
+  "name": "devr",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server/index.ts",
+    "wingman": "tsx wingman/index.ts",
+    "agents:sync": "tsx scripts/sync-agents.ts",
+    "architecture:sync": "tsx scripts/sync-agents.ts",
+    "architecture:source": "tsx agents/architecture-wingman/scripts/source.ts",
+    "architecture:validate": "tsx agents/architecture-wingman/scripts/validate.ts",
+    "specs:validate": "tsx agents/architecture-wingman/scripts/specs.ts validate",
+    "specs:export": "tsx agents/architecture-wingman/scripts/specs.ts export",
+    "build": "tsc --noEmit && vite build",
+    "start": "tsx server/index.ts --production",
+    "test": "tsx --test tests/*.test.ts",
+    "test:ui": "tsx --test tests/ui.smoke.ts",
+    "test:sdk": "tsx --test tests/sdk.smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.2",
+    "ajv": "^8.17.1",
+    "express": "^5.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "playwright": "^1.56.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.2.0"
+  }
+}

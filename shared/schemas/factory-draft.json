@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "devr-spec-draft"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "sources": {
+      "maxItems": 100,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "discussion",
+              "constraint"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "specification": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "problem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "inScope": {
+          "minItems": 1,
+          "maxItems": 30,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          }
+        },
+        "outOfScope": {
+          "maxItems": 30,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          }
+        },
+        "constraints": {
+          "maxItems": 30,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12000
+          }
+        },
+        "requirements": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "acceptanceCriteria": {
+                "minItems": 1,
+                "maxItems": 15,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12000
+                }
+              },
+              "sourceIds": {
+                "minItems": 1,
+                "maxItems": 30,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "description",
+              "acceptanceCriteria",
+              "sourceIds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "assumptions": {
+          "maxItems": 30,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "statement": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "consequence": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            },
+            "required": [
+              "statement",
+              "consequence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "openQuestions": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "blocking": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "question",
+              "blocking"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "architecture": {
+          "type": "object",
+          "properties": {
+            "context": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12000,
+              "description": "C4 system context: actors, external systems, boundaries, and interactions."
+            },
+            "containers": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12000,
+              "description": "Minimal components and their responsibilities; distinguish implemented from deferred."
+            },
+            "decisions": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "rationale": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "alternatives": {
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    }
+                  }
+                },
+                "required": [
+                  "decision",
+                  "rationale",
+                  "alternatives"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "context",
+            "containers",
+            "decisions"
+          ],
+          "additionalProperties": false
+        },
+        "domain": {
+          "type": "object",
+          "properties": {
+            "entities": {
+              "maxItems": 30,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "attributes": {
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    }
+                  },
+                  "invariants": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "attributes",
+                  "invariants"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "relationships": {
+              "maxItems": 30,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            },
+            "workflows": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12000
+                  },
+                  "steps": {
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    }
+                  },
+                  "failureCases": {
+                    "maxItems": 15,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "steps",
+                  "failureCases"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "entities",
+            "relationships",
+            "workflows"
+          ],
+          "additionalProperties": false
+        },
+        "contracts": {
+          "minItems": 1,
+          "maxItems": 30,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "HTTP",
+                  "event",
+                  "internal"
+                ]
+              },
+              "operation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000,
+                "description": "Concrete method/path, event name, or interface signature."
+              },
+              "input": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000,
+                "description": "Fields, types, validation, and example payload."
+              },
+              "output": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000,
+                "description": "Fields, types, statuses, and example payload."
+              },
+              "errors": {
+                "maxItems": 15,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12000
+                }
+              }
+            },
+            "required": [
+              "name",
+              "protocol",
+              "operation",
+              "input",
+              "output",
+              "errors"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tasks": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "goal": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              },
+              "dependsOn": {
+                "maxItems": 30,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+                }
+              },
+              "requirementIds": {
+                "minItems": 1,
+                "maxItems": 40,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9-]{0,49}$"
+                }
+              },
+              "ownedFiles": {
+                "minItems": 1,
+                "maxItems": 30,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12000
+                }
+              },
+              "verification": {
+                "minItems": 1,
+                "maxItems": 15,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12000
+                }
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "goal",
+              "dependsOn",
+              "requirementIds",
+              "ownedFiles",
+              "verification"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "quality": {
+          "type": "object",
+          "properties": {
+            "testing": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            },
+            "security": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            },
+            "performance": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            },
+            "operations": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000
+              }
+            }
+          },
+          "required": [
+            "testing",
+            "security",
+            "performance",
+            "operations"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "title",
+        "problem",
+        "inScope",
+        "outOfScope",
+        "constraints",
+        "requirements",
+        "assumptions",
+        "openQuestions",
+        "architecture",
+        "domain",
+        "contracts",
+        "tasks",
+        "quality"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "sources",
+    "specification"
+  ],
+  "additionalProperties": false,
+  "$id": "urn:devr:factory-draft",
+  "title": "factory-draft"
+}

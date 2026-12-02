@@ -281,10 +281,11 @@ test("automatic workspace opening migrates a saved named conversation and uses a
   assert.equal(await savedConversationId(view.id, home), view.id);
   const oldId = randomUUID();
   const newerId = randomUUID();
-  for (const [id, at] of [[oldId, "2026-01-01"], [newerId, "2026-11-30"]]) {
+  for (const [id, at, brand] of [[oldId, "2026-01-01", "devr"], [newerId, "2026-11-30", "miniFac"]]) {
     const directory = path.join(home, "session-state", id);
     await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, "workspace.yaml"), `name: "devr-${view.id}"\nupdated_at: ${at}\n`);
+    await writeFile(path.join(directory, "workspace.yaml"), `name: "${brand}-${view.id}"\nupdated_at: ${at}\n`);
+    if (id === oldId) assert.equal(await savedConversationId(view.id, home), oldId, "legacy conversation remains discoverable");
   }
   assert.equal(await savedConversationId(view.id, home), newerId);
   const commands: WaveCommand[] = [];
@@ -299,8 +300,8 @@ test("automatic workspace opening migrates a saved named conversation and uses a
   assert.equal(copilot.includes("--name"), false, "Copilot rejects renaming an existing session during --session-id resume");
   assert.ok(copilot.includes(view.projectPath));
   const config = JSON.parse(await readFile(path.join(root, "state", "session-mcp", `${view.id}.json`), "utf8"));
-  assert.ok(config.mcpServers["devr-factory"].args.includes(view.id));
-  assert.ok(config.mcpServers["devr-factory"].args.includes(f.base));
+  assert.ok(config.mcpServers["miniFac-factory"].args.includes(view.id));
+  assert.ok(config.mcpServers["miniFac-factory"].args.includes(f.base));
   const fixed = path.join(home, "session-state", view.id);
   await mkdir(fixed);
   await writeFile(path.join(fixed, "workspace.yaml"), "name: Stable conversation\n");

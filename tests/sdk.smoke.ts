@@ -20,7 +20,7 @@ test("live SDK uses the restricted project tool and returns a validated result",
     schema: z.object({ value: z.literal("devr-sdk-smoke") }),
     tools: workspace.readTools(signal),
     workspace: root,
-    model: process.env.DEVR_TEST_MODEL ?? "",
+    model: process.env.MINIFAC_TEST_MODEL ?? process.env.DEVR_TEST_MODEL ?? "",
     signal,
     log: () => {},
   });

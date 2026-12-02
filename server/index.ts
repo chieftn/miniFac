@@ -15,7 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({ options: { production: { type: "boolean" }, port: { type: "string" } } });
 const port = Number(values.port ?? process.env.PORT ?? 4310);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be between 1 and 65535");
-const outputRoot = path.resolve(process.env.DEVR_OUTPUT_ROOT ?? (process.platform === "win32"
+const outputRoot = path.resolve(process.env.MINIFAC_OUTPUT_ROOT ?? process.env.DEVR_OUTPUT_ROOT ?? (process.platform === "win32"
   ? "C:\\repos\\factory-output"
   : path.join(os.homedir(), "factory-output")));
 const guidance = new FactoryGuidance(path.join(root, ".devr", "factory-guidance.json"));
@@ -34,7 +34,7 @@ if (values.production) {
 }
 app.use(errorHandler);
 const server = app.listen(port, "127.0.0.1", () => {
-  console.log(`devr: http://127.0.0.1:${port}`);
+  console.log(`miniFac: http://127.0.0.1:${port}`);
   console.log(`Session companion: http://127.0.0.1:${port}/sessions`);
   console.log(`Generated projects: ${outputRoot}`);
   console.log("Generated projects execute on this host. Use a disposable environment for untrusted briefs.");

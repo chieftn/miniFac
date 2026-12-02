@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { chromium } from "playwright";
+import { chromium, type Locator } from "playwright";
 import { createServer } from "vite";
 import { setTimeout as delay } from "node:timers/promises";
-import { sessionStages, type SessionView } from "../shared/sessions.js";
+import { sessionStages, stageNames, type SessionView } from "../shared/sessions.js";
 import { samplePackage } from "./spec-fixture.js";
 
 async function browserFixture(t: TestContext) {
@@ -31,6 +31,42 @@ async function eventually(predicate: () => boolean) {
   for (let i = 0; i < 250; i++) { if (predicate()) return; await delay(20); }
   assert.fail("Expected condition was not observed.");
 }
+async function assertStageAlignment(nav: Locator) {
+  const tiles = await nav.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
+    const box = button.getBoundingClientRect();
+    return {
+      top: box.top, left: box.left, right: box.right,
+      rows: Array.from(button.children, (child) => {
+        const { top, bottom } = child.getBoundingClientRect();
+        return { top: top - box.top, bottom: bottom - box.top };
+      }),
+    };
+  }));
+  assert.equal(tiles.length, 7);
+  for (const tile of tiles) {
+    assert.equal(tile.rows.length, 3, "every tile reserves number, title and status rows");
+    for (let row = 1; row < tile.rows.length; row++) assert.ok(tile.rows[row].top >= tile.rows[row - 1].bottom, "stage rows do not overlap");
+  }
+  for (let row = 0; row < 3; row++) {
+    const tops = tiles.map((tile) => tile.rows[row].top);
+    assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, "each row is top-aligned across every stage");
+  }
+  const titleBottom = Math.max(...tiles.map((tile) => tile.rows[1].bottom));
+  assert.ok(tiles[0].rows[2].top - titleBottom <= 6, "secondary status follows the tallest title without excess reserved space");
+  const bounds = (await nav.boundingBox())!;
+  const lines = new Map<number, typeof tiles>();
+  for (const tile of tiles) {
+    const line = Math.round(tile.top);
+    lines.set(line, [...(lines.get(line) ?? []), tile]);
+    assert.ok(tile.left >= bounds.x - 1 && tile.right <= bounds.x + bounds.width + 1, "every stage fits inside the tracker");
+  }
+  for (const line of lines.values()) {
+    const center = (line[0].left + line.at(-1)!.right) / 2;
+    assert.ok(Math.abs(center - (bounds.x + bounds.width / 2)) <= 1, "every stage row, including a partial row, stays centered");
+  }
+  if (bounds.width < 400) assert.ok(lines.size > 1, "narrow trackers wrap instead of scrolling sideways");
+  assert.equal(await nav.evaluate((element) => element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight), false);
+}
 test("the root route is the same read-only companion, not an editable factory workbench", async (t) => {
   const { page, base, errors } = await browserFixture(t);
   const requests: string[] = [];
@@ -39,6 +75,9 @@ test("the root route is the same read-only companion, not an editable factory wo
     return route.fulfill({ json: [] });
   });
   await page.goto(base);
+  await page.getByRole("link", { name: /miniFac/ }).waitFor();
+  assert.equal(await page.getByRole("banner").count(), 0);
+  assert.equal(await page.title(), "miniFac | Session companion");
   await page.getByRole("heading", { name: "Your conversation leads", exact: true }).waitFor();
   assert.equal(await page.locator("form, textarea, input, select").count(), 0);
   assert.equal(await page.getByRole("button").count(), 0);
@@ -47,9 +86,51 @@ test("the root route is the same read-only companion, not an editable factory wo
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
 });
+test("compact next-step guidance separates tool activity and exposes caveats through accessible popovers", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const view = session();
+  view.copilot = { lastSeenAt: view.updatedAt, requests: [] };
+  const writes: string[] = [];
+  await page.route("**/api/**", (route) => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: view });
+  });
+  await page.goto(`${base}/sessions?session=${view.id}`);
+  const status = page.getByRole("region", { name: "Current status", exact: true });
+  await status.getByRole("heading", { name: "What's next", exact: true }).waitFor();
+  const activity = page.locator(".session-activity-row");
+  assert.equal(await activity.locator("time").getAttribute("datetime"), view.updatedAt);
+  assert.equal(await status.locator(".session-activity").count(), 0);
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 800 }]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    assert.ok((await status.boundingBox())!.height < 180, "next-step guidance stays compact");
+    const help = status.getByRole("button", { name: "Continue in Copilot", exact: true });
+    const guidance = page.getByRole("note", { name: "Continue in Copilot", exact: true });
+    assert.equal(await guidance.isVisible(), false);
+    await help.focus();
+    await help.press("Enter");
+    await guidance.waitFor();
+    await guidance.getByText(/Dismissing a prompt does not approve an action or stop a worker/).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await guidance.isVisible(), false);
+    assert.equal(await help.evaluate((element) => element === document.activeElement), true);
+    const caveat = page.getByRole("note", { name: "About Copilot tool activity", exact: true });
+    assert.equal(await caveat.isVisible(), false);
+    await activity.getByRole("button", { name: "About Copilot tool activity", exact: true }).click();
+    await caveat.getByText(/not proof of a live CLI connection/).waitFor();
+    await caveat.getByText(/idle CLI is not guaranteed unsolicited notifications/).waitFor();
+    await page.getByRole("heading", { name: view.title, exact: true }).click();
+    assert.equal(await caveat.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
 test("the companion reports all stages and saved evidence without submitting or approving workflow actions", async (t) => {
   const { page, base, errors } = await browserFixture(t);
   const view = session();
+  view.cycles[0].objective = view.title;
   const writes: string[] = [];
   let polls = 0;
   await page.route("**/api/**", async (route) => {
@@ -64,14 +145,35 @@ test("the companion reports all stages and saved evidence without submitting or 
   const nav = page.getByRole("navigation", { name: "Seven-stage workflow" });
   await nav.waitFor();
   assert.equal(await nav.getByRole("button").count(), 7);
+  assert.deepEqual(await nav.locator(".session-stage-title").allTextContents(),
+    ["Frame", "Specify", "Review", "Build", "Align", "Evaluate", "Reflect"]);
+  assert.equal(await nav.getByText("Inspect stage", { exact: true }).count(), 0);
+  assert.equal(await nav.getByText("Current stage", { exact: true }).count(), 0);
+  assert.equal(await nav.locator('[aria-current="step"]').count(), 1);
+  assert.equal(await nav.getByRole("button", { name: /Frame/ }).getAttribute("aria-current"), "step");
+  assert.equal(await nav.getByRole("button", { name: /Build/ }).getByText("Engine: not started", { exact: true }).count(), 1);
+  assert.equal(await nav.getByRole("button", { name: /Evaluate/ }).getByText("Human: not assessed", { exact: true }).count(), 1);
+  assert.equal(await page.locator(".session-heading").getByText(/Engine:|Human:/).count(), 0);
+  assert.equal(await page.getByRole("banner").count(), 0);
+  await page.locator(".session-heading").getByRole("link", { name: "miniFac", exact: true }).waitFor();
+  assert.equal(await page.getByText(view.title, { exact: true }).count(), 1);
+  assert.equal(await nav.evaluate((element) => element.previousElementSibling?.classList.contains("session-heading")), true);
+  view.cycles[0].objective = "Validate requests";
+  await page.getByText("Validate requests", { exact: true }).waitFor();
   await page.getByText("Build a bounded greeting service", { exact: true }).waitFor();
   assert.equal(await page.locator("form, textarea, input, select").count(), 0);
   assert.equal(await page.getByRole("button", { name: /approve|generate|save consultation|cancel build|start project|begin next cycle/i }).count(), 0);
   const pkg = samplePackage();
   view.revisions.push({ number: 1, at: view.createdAt, draft: { format: "devr-spec-draft", version: 1, sources: pkg.sources, specification: pkg.specification } });
-  for (const stage of sessionStages.slice(1)) {
+  const stagePurposes = [/desired outcome/, /versioned specification/, /Your explicit approval/,
+    /scope and limits/, /independent security/, /personally observed/, /spirit of kaizen/];
+  assert.equal(await page.getByRole("region", { name: "Current status", exact: true }).locator(".session-stage-context").count(), 0);
+  const context = page.getByRole("region", { name: "Session stage", exact: true }).locator(".session-stage-context");
+  for (const [index, stage] of sessionStages.entries()) {
     view.stage = stage;
-    await page.locator(`nav [aria-current="step"]`).filter({ hasText: stage === "run_assess" ? "Run & assess" : stage.replaceAll("_", " ") }).waitFor();
+    await page.locator(`nav [aria-current="step"]`).filter({ hasText: stageNames[stage] }).waitFor();
+    await page.getByRole("region", { name: "Session stage", exact: true }).getByRole("heading", { name: stageNames[stage], exact: true }).waitFor();
+    assert.match((await context.textContent())!, stagePurposes[index]);
     assert.equal(await page.locator("form, textarea, input, select").count(), 0);
   }
   view.messages.push({ at: view.updatedAt, author: "human", text: "My actual prompt answer" },
@@ -81,6 +183,7 @@ test("the companion reports all stages and saved evidence without submitting or 
   await page.getByRole("heading", { name: "Boundary lesson" }).waitFor();
   await page.getByText(/Session history · 2/).click();
   await page.getByText("My actual prompt answer", { exact: true }).waitFor();
+  assert.equal(await page.locator(".session-messages").getByText("Reflect", { exact: true }).count(), 1);
   view.projectPath = "C:\\projects\\greeting";
   view.projectRevision = "revision-a";
   view.stage = "run_assess";
@@ -101,6 +204,96 @@ test("the companion reports all stages and saved evidence without submitting or 
   assert.deepEqual(writes, []);
   await page.setViewportSize({ width: 360, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(errors, []);
+});
+test("the tracker places engine and human states in their stages without changing the inspected or current stage", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const view = session();
+  view.stage = "buildout";
+  view.run = { id: "run", brief: "Fixture", model: "", maxRounds: 0, status: "implementing",
+    createdAt: view.createdAt, updatedAt: view.updatedAt, projectPath: "C:\\fixture",
+    round: 0, events: [], checks: [], reviews: [] };
+  const writes: string[] = [];
+  await page.route("**/api/**", (route) => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: view });
+  });
+  await page.goto(`${base}/sessions?session=${view.id}`);
+  const nav = page.getByRole("navigation", { name: "Seven-stage workflow" });
+  const buildout = nav.getByRole("button", { name: /Build/ });
+  const review = nav.getByRole("button", { name: /Align/ });
+  const assess = nav.getByRole("button", { name: /Evaluate/ });
+  await buildout.getByText("Engine: implementing", { exact: true }).waitFor();
+  const details = page.getByRole("region", { name: "Session stage", exact: true });
+  const context = details.locator(".session-stage-context");
+  await details.getByRole("heading", { name: "Build", exact: true }).waitFor();
+  assert.match((await context.textContent())!, /scope and limits/);
+  const status = page.getByRole("region", { name: "Current status", exact: true }).getByRole("status");
+  const buildStatus = await status.textContent();
+  await nav.getByRole("button", { name: /Frame/ }).click();
+  assert.equal(await buildout.getAttribute("aria-current"), "step");
+  assert.equal(await nav.getByRole("button", { name: /Frame/ }).getAttribute("aria-pressed"), "true");
+  assert.equal(await buildout.getByText("Engine: implementing", { exact: true }).count(), 1);
+  assert.match((await context.textContent())!, /desired outcome/, "stage explanation follows the inspected tab");
+  assert.equal(await status.textContent(), buildStatus, "browsing another stage does not change the actual workflow guidance");
+  view.run.status = "reviewing";
+  view.stage = "workbench_review";
+  await review.getByText("Engine: reviewing", { exact: true }).waitFor();
+  assert.equal(await buildout.getByText(/^Engine:/).count(), 0);
+  assert.equal(await review.getAttribute("aria-current"), "step");
+  assert.equal(await assess.getByText("Human: not assessed", { exact: true }).count(), 1);
+  view.run.status = "completed";
+  view.stage = "run_assess";
+  await review.getByText("Engine: completed", { exact: true }).waitFor();
+  assert.equal(await assess.getByText("Human: not assessed", { exact: true }).count(), 1);
+  view.stage = "kaizen";
+  view.cycles[0].assessment = { at: view.updatedAt, outcome: "accepted", observations: "Observed the result",
+    commands: "npm test", projectRevision: "source-a" };
+  view.projectRevision = "source-a";
+  await assess.getByText("Human: accepted", { exact: true }).waitFor();
+  assert.equal(await nav.getByRole("button", { name: /Reflect/ }).getAttribute("aria-current"), "step");
+  assert.equal(await review.getByText("Engine: completed", { exact: true }).count(), 1);
+  view.cycles[0].assessment.outcome = "changes_requested";
+  await assess.getByText("Human: changes requested", { exact: true }).waitFor();
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 700, height: 800 }, { width: 360, height: 800 }]) {
+    await page.setViewportSize(viewport);
+    await assertStageAlignment(nav);
+  }
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+test("session identity and stage tracker stay pinned while detailed status and evidence scroll", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const view = session();
+  view.notes = "Saved consultation evidence\n".repeat(100);
+  await page.route("**/api/**", (route) => route.fulfill({ json: view }));
+  await page.goto(`${base}/sessions?session=${view.id}`);
+  const nav = page.getByRole("navigation", { name: "Seven-stage workflow" });
+  await nav.waitFor();
+  const anchor = page.locator(".session-anchor");
+  const status = page.getByRole("region", { name: "Current status", exact: true });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 800 }]) {
+    await page.setViewportSize(viewport);
+    await nav.getByRole("button", { name: /Frame/ }).click();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await assertStageAlignment(nav);
+    const before = (await status.boundingBox())!;
+    await page.evaluate(() => window.scrollTo(0, 600));
+    const pinned = (await anchor.boundingBox())!;
+    assert.ok(Math.abs(pinned.y) <= 1, "session heading and tracker stay at the viewport top");
+    assert.ok(viewport.height - pinned.height > 120, "pinned content leaves room for the main page");
+    assert.ok((await status.boundingBox())!.y < before.y - 100, "detailed status scrolls instead of joining the pinned header");
+    const title = (await page.getByRole("heading", { name: view.title, exact: true }).boundingBox())!;
+    assert.ok(title.y >= 0 && title.y + title.height <= pinned.y + pinned.height);
+    const brand = (await page.getByRole("link", { name: "miniFac", exact: true }).boundingBox())!;
+    const sessionId = (await page.locator(".session-kicker").boundingBox())!;
+    assert.ok(brand.y >= 0 && brand.y + brand.height <= pinned.y + pinned.height);
+    assert.ok(brand.x + brand.width <= sessionId.x && Math.abs(brand.y - sessionId.y) < 6, "compact miniFac name sits beside the session ID");
+    await nav.getByRole("button", { name: /Reflect/ }).click();
+    assert.equal(await nav.getByRole("button", { name: /Reflect/ }).getAttribute("aria-pressed"), "true");
+    assert.ok(Math.abs((await anchor.boundingBox())!.y) <= 1, "stage controls remain usable while pinned");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
   assert.deepEqual(errors, []);
 });
 test("late session responses cannot replace the bound session after browser navigation", async (t) => {

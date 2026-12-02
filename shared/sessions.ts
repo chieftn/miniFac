@@ -10,8 +10,8 @@ export const sessionStages = [
 ] as const;
 export type SessionStage = (typeof sessionStages)[number];
 export const stageNames: Record<SessionStage, string> = {
-  consultation: "Consultation", generation: "Generation", architecture_review: "Architecture review",
-  buildout: "Buildout", workbench_review: "Workbench review", run_assess: "Run & assess", kaizen: "Kaizen",
+  consultation: "Frame", generation: "Specify", architecture_review: "Review",
+  buildout: "Build", workbench_review: "Align", run_assess: "Evaluate", kaizen: "Reflect",
 };
 const text = z.string().trim().min(1).max(12000);
 export const createSessionSchema = z.object({

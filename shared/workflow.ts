@@ -45,7 +45,7 @@ export function workflowStatus(session: SessionView) {
       case "buildout": case "workbench_review":
         next = run?.stopReason || "Review recorded checks and specialist findings. Engine completion is not human acceptance.";
         add("discuss", "Discuss the recorded findings");
-        if (run && !["awaiting_approval", ...activeStatuses].includes(run.status)) add("inspect_run", "Continue to human Run & Assess");
+        if (run && !["awaiting_approval", ...activeStatuses].includes(run.status)) add("inspect_run", "Continue to Evaluate for human assessment");
         if (revision?.approvedAt && !cycle?.assessment) add("reopen_spec", "Reopen the contract instead of changing it implicitly");
         break;
       case "run_assess":

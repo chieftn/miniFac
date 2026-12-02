@@ -1,12 +1,12 @@
 {
-  "name": "devr",
+  "name": "miniFac",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tsx server/index.ts",
     "wave": "tsx scripts/wave.ts",
-    "devr:install": "tsx scripts/install-devr.ts",
+    "miniFac:install": "tsx scripts/install-miniFac.ts",
     "agents:sync": "tsx scripts/sync-agents.ts",
     "architecture:source": "tsx agents/architecture-wingman/scripts/source.ts",
     "architecture:validate": "tsx agents/architecture-wingman/scripts/validate.ts",

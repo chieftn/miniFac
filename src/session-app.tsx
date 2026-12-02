@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { sessionStages, stageNames, type SessionStage, type SessionView } from "../shared/sessions";
 import { activeStatuses, type Run } from "../shared/types";
 import { workflowStatus } from "../shared/workflow";
@@ -14,6 +14,15 @@ async function api<T>(url: string): Promise<T> {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const readable = (value: string) => value.replaceAll("_", " ");
 const time = (value: string) => new Date(value).toLocaleString();
+const stageDescriptions: Record<SessionStage, string> = {
+  consultation: "Define the problem, intended users, desired outcome, and constraints through conversation. Capture confirmed inputs and unresolved questions before drafting a specification.",
+  generation: "Turn those inputs into a concrete, versioned specification covering requirements, architecture, contracts, and implementation tasks. A draft is not an approved contract or permission to build.",
+  architecture_review: "Examine and refine the complete specification, including its architecture, assumptions, and blocking questions. Your explicit approval establishes the contract; authorizing execution is a separate decision.",
+  buildout: "Implement the approved contract within the scope and limits you explicitly authorize. Bounded workers change the project and record their work; requirements do not change implicitly.",
+  workbench_review: "Check the implementation against the approved contract using executed checks and independent security, performance, correctness, and maintainability reviews. Findings guide bounded repairs; engine completion is not human acceptance.",
+  run_assess: "Exercise the actual project and record the commands you ran and outcomes you personally observed. Decide whether to accept the result or request changes; passing automated checks alone does not make that decision.",
+  kaizen: "Look back at both the result and how the work was done, in the spirit of kaizen. Discuss evidence and root causes, then propose small improvements to the specification or factory behavior. Adoption and another cycle each require your explicit decision.",
+};
 
 export function SessionApp() {
   const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get("session") || "");
@@ -23,14 +32,21 @@ export function SessionApp() {
     return () => window.removeEventListener("popstate", pop);
   }, []);
   return <div className="session-app">
-    <header className="session-top"><a className="session-brand" href="/sessions">d<span>devr / session companion</span></a><span>CLI-led · server-enforced</span></header>
-    <div className="session-toolbar">
-      <div><span className="session-kicker">READ-ONLY · LIVE FACTORY EVIDENCE</span><h1>Engineering, in view.</h1></div>
-    </div>
-    <p className="session-muted">This companion is bound to the session opened by <code>devr</code>. Create or change sessions in the terminal, not here.</p>
-    {selected ? <SessionPanel key={selected} id={selected} /> : <section className="session-card"><h2>Your conversation leads</h2><p>Submissions, clarification, explicit approvals, Ask, and cancellation happen in Copilot. This companion presents saved state, artifacts, and history.</p></section>}
+    {selected ? <SessionPanel key={selected} id={selected} /> : <section className="session-card"><a className="session-brand" href="/sessions">miniFac</a><h2>Your conversation leads</h2><p>Submissions, clarification, explicit approvals, Ask, and cancellation happen in Copilot. This companion presents saved state, artifacts, and history.</p></section>}
     <footer className="session-footer">Local files · Your Copilot account and credits · Explicit native confirmations, never inferred acceptance</footer>
   </div>;
+}
+
+function HelpPopover({ label, children }: { label: string; children: React.ReactNode }) {
+  const id = useId();
+  return <>
+    <button type="button" className="session-help-trigger" aria-label={label} popoverTarget={id}>?</button>
+    <div id={id} popover="auto" role="note" aria-label={label} className="session-help-popover">
+      <h3>{label}</h3>
+      {children}
+      <button type="button" popoverTarget={id} popoverTargetAction="hide">Close</button>
+    </div>
+  </>;
 }
 
 function SessionPanel({ id }: { id: string }) {
@@ -60,27 +76,42 @@ function SessionPanel({ id }: { id: string }) {
   const revision = view.revisions.at(-1);
   const run = view.run;
   const active = !!run && activeStatuses.includes(run.status);
+  const engineStage = run && !["implementing", "remediating"].includes(run.status) ? "workbench_review" : "buildout";
   return <>
-    <section className="session-heading">
-      <div><span className="session-kicker">SESSION {id.slice(0, 8)} · CYCLE {cycle?.number ?? "—"}</span><h2>{view.title}</h2><p>{cycle?.objective}</p></div>
-      <div className="session-badges"><span>{flow.stageName}</span><span>Engine: {readable(flow.engine)}</span><span>Human: {readable(flow.humanAssessment)}</span></div>
-    </section>
+    <div className="session-anchor">
+      <section className="session-heading">
+        <div><div className="session-identity"><a className="session-brand" href="/sessions">miniFac</a><span className="session-kicker">SESSION {id.slice(0, 8)} · CYCLE {cycle?.number ?? "—"}</span></div><h2>{view.title}</h2>{cycle?.objective && cycle.objective.trim() !== view.title.trim() && <p>{cycle.objective}</p>}</div>
+      </section>
+      <nav className="session-stages" aria-label="Seven-stage workflow">{sessionStages.map((stage, index) =>
+        <button key={stage} type="button" className={stage === tab ? "viewing" : ""} aria-current={view.stage === stage ? "step" : undefined} aria-pressed={tab === stage} onClick={() => setTab(stage)}>
+          <span>0{index + 1}</span>
+          <strong className="session-stage-title">{stageNames[stage]}</strong>
+          <small className="session-stage-status">{stage === engineStage ? `Engine: ${readable(flow.engine)}`
+            : stage === "run_assess" ? `Human: ${readable(flow.humanAssessment)}` : null}</small>
+        </button>)}</nav>
+    </div>
     {(error || flow.error) && <div role="alert" className="session-error">{[error, flow.error].filter(Boolean).join("\n")}</div>}
     <section className="session-card session-copilot" aria-label="Current status">
-      <h2>{view.operation || active ? "Work in progress" : "Next in Copilot"}</h2>
+      <div className="session-next-heading">
+        <h2>{view.operation || active ? "Work in progress" : "What's next"}</h2>
+        <HelpPopover label="Continue in Copilot">
+          <p>In the connected CLI, ask <strong>“What’s next?”</strong>, <strong>“Ask”</strong>, <strong>“Status”</strong>, or <strong>“Cancel active work”</strong>. Copilot offers stage-specific prompts and exact confirmations.</p>
+          <p>Dismissing a prompt does not approve an action or stop a worker. Explicit cancellation stops work without deleting this session.</p>
+          {flow.latestEvent && <details><summary>Latest recorded engine event</summary><small>{time(flow.latestEvent.at)} · {flow.latestEvent.agent}</small><pre>{flow.latestEvent.message}</pre></details>}
+        </HelpPopover>
+      </div>
       <p role="status">{flow.next}</p>
-      <p>In the connected CLI, ask <strong>“What’s next?”</strong>, <strong>“Ask”</strong>, <strong>“Status”</strong>, or <strong>“Cancel active work”</strong>. Copilot offers stage-specific prompts and exact confirmations.</p>
-      <p className="session-muted">Dismissing a prompt does not approve an action or stop a worker. Explicit cancellation stops work without deleting this session.</p>
-      <p className="session-activity">{view.copilot?.lastSeenAt ? <>Last Copilot tool activity <time dateTime={view.copilot.lastSeenAt}>{time(view.copilot.lastSeenAt)}</time></> : "No Copilot tool activity recorded."}</p>
-      <p className="session-muted">A saved timestamp is not proof of a live CLI connection. This view refreshes every 1.5 seconds; an idle CLI is not guaranteed unsolicited notifications.</p>
-      {flow.latestEvent && <details><summary>Latest recorded engine event</summary><small>{time(flow.latestEvent.at)} · {flow.latestEvent.agent}</small><pre>{flow.latestEvent.message}</pre></details>}
     </section>
-    <nav className="session-stages" aria-label="Seven-stage workflow">{sessionStages.map((stage, index) =>
-      <button key={stage} type="button" className={stage === tab ? "viewing" : ""} aria-current={view.stage === stage ? "step" : undefined} aria-pressed={tab === stage} onClick={() => setTab(stage)}>
-        <span>0{index + 1}</span>{stageNames[stage]}<small>{view.stage === stage ? "Current stage" : "Inspect stage"}</small>
-      </button>)}</nav>
+    <div className="session-activity-row">
+      <p className="session-activity">{view.copilot?.lastSeenAt ? <>Last Copilot tool activity <time dateTime={view.copilot.lastSeenAt}>{time(view.copilot.lastSeenAt)}</time></> : "No Copilot tool activity recorded."}</p>
+      <HelpPopover label="About Copilot tool activity">
+        <p>This timestamp records the last Copilot tool activity, not proof of a live CLI connection.</p>
+        <p>This view refreshes every 1.5 seconds; an idle CLI is not guaranteed unsolicited notifications.</p>
+      </HelpPopover>
+    </div>
     <section className="session-card" aria-label="Session stage">
       <h2>{stageNames[tab]}</h2>
+      <p className="session-stage-context">{stageDescriptions[tab]}</p>
       {tab === "consultation" && <><p>Confirmed inputs and unresolved questions, saved from the conversation.</p><pre>{view.notes || "No consultation inputs recorded yet."}</pre></>}
       {(tab === "generation" || tab === "architecture_review") && (revision ? <>
         <h3>Specification revision {revision.number}</h3>
@@ -139,7 +170,7 @@ function SessionPanel({ id }: { id: string }) {
     </section>
     <details className="session-card"><summary>Session history · {view.messages.length} recorded messages</summary>
       <p className="session-muted">Tool-reported exchanges and summaries, not an automatically captured exact CLI transcript.</p>
-      <div className="session-messages">{view.messages.map((item, index) => <article key={`${item.at}-${index}`}><div><strong>{item.author}</strong><time>{time(item.at)}</time></div><pre>{item.text}</pre></article>)}</div>
+      <div className="session-messages">{view.messages.map((item, index) => <article key={`${item.at}-${index}`}><div><strong>{item.author === "kaizen" ? stageNames.kaizen : item.author}</strong><time>{time(item.at)}</time></div><pre>{item.text}</pre></article>)}</div>
     </details>
     <section className="session-card"><h2>Version history & learning</h2>
       <details><summary>Specification revisions ({view.revisions.length})</summary>{[...view.revisions].reverse().map((item) => <details key={item.number}><summary>Revision {item.number} · {time(item.at)} · {item.approvedAt ? "human approved" : "draft"}</summary><pre>{JSON.stringify(item.draft, null, 2)}</pre></details>)}</details>

@@ -25,7 +25,7 @@ export function waveProcess(command: string, args: string[], platform = process.
   ] };
 }
 export function factoryMcpConfig(sessionId: string, base: string) {
-  return { mcpServers: { "devr-factory": {
+  return { mcpServers: { "miniFac-factory": {
     type: "local", command: process.execPath,
     args: [fileURLToPath(import.meta.resolve("tsx/cli")), path.join(factoryRoot, "scripts", "factory-mcp.ts"), "--url", localBase(base), "--session", sessionId],
     cwd: factoryRoot, tools: ["*"],
@@ -37,7 +37,7 @@ export function factoryMcpPath(sessionId: string, stateRoot = path.join(factoryR
 }
 function copilotArgs(sessionId: string, resume: boolean, conversationId?: string, stateRoot?: string) {
   return [
-    ...(conversationId ? ["--session-id", conversationId] : [resume ? "--resume" : "--name", `devr-${sessionId}`]),
+    ...(conversationId ? ["--session-id", conversationId] : [resume ? "--resume" : "--name", `miniFac-${sessionId}`]),
     "--additional-mcp-config", `@${factoryMcpPath(sessionId, stateRoot)}`,
     "--interactive", "Read factory_session, report the saved stage and any active work, then call factory_workflow next to guide me. Keep questions, approvals, Ask and cancellation in this CLI. Do not start a build or approve anything without genuine factory confirmation. Treat the graphical panel as read-only status and evidence.",
   ];
@@ -76,7 +76,7 @@ export async function savedConversationId(sessionId: string, home = process.env.
       throw error;
     }
     const name = metadata.match(/^name:\s*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
-    if (name?.toLowerCase() !== `devr-${sessionId}`.toLowerCase()) continue;
+    if (![`miniFac-${sessionId}`, `devr-${sessionId}`].some((candidate) => candidate.toLowerCase() === name?.toLowerCase())) continue;
     const updatedAt = metadata.match(/^updated_at:\s*(.+)$/m)?.[1]?.trim() ?? "";
     if (!selected || updatedAt > selected.updatedAt) selected = { id: entry.name, updatedAt };
   }

@@ -29,7 +29,7 @@ export async function probeFactory(base: string, root = factoryRoot) {
     throw new Error("Another checkout or an older factory occupies this port. Restart this repository's factory once to enable the picker. Nothing was stopped.");
   }
   if (health.workflowProtocol !== workflowProtocol) {
-    throw new Error("This factory is outdated for the CLI workflow. Stop any managed application and restart this repository's factory, then run devr again. Nothing was stopped or replaced.");
+    throw new Error("This factory is outdated for the CLI workflow. Stop any managed application and restart this repository's factory, then run miniFac again. Nothing was stopped or replaced.");
   }
   return true;
 }
@@ -64,7 +64,7 @@ export async function runPicker(base = "http://127.0.0.1:4310", options: {
   ensure?: () => Promise<void>; open?: (session: SessionView) => Promise<void>;
 } = {}) {
   base = localBase(base);
-  if (!options.ask && !options.input && !process.env.WAVETERM_BLOCKID) throw new Error("Run devr inside a Wave PowerShell terminal, or npm run wave in a Wave terminal.");
+  if (!options.ask && !options.input && !process.env.WAVETERM_BLOCKID) throw new Error("Run miniFac inside a Wave PowerShell terminal, or npm run wave in a Wave terminal.");
   const print = options.print ?? console.log;
   const terminal = options.ask ? undefined : createInterface({ input: options.input ?? process.stdin, output: options.output ?? process.stdout });
   let closed = false;
@@ -76,7 +76,7 @@ export async function runPicker(base = "http://127.0.0.1:4310", options: {
   }));
   try {
     await (options.ensure ?? (() => ensureFactory(base, { print })))();
-    print("\nFACTORY SESSIONS\nChoose a saved engagement or create a new one. No session IDs needed.");
+    print("\nminiFac SESSIONS\nChoose a saved engagement or create a new one. No session IDs needed.");
     print("Select a session: this terminal becomes Copilot, with the factory panel alongside.\n");
     while (!closed) {
       try {

@@ -232,7 +232,7 @@ test("bridge writes are version-pinned and explicit approval cannot be fabricate
 });
 test("Wave's generated MCP configuration starts an actual stdio bridge without a model", async (t) => {
   const f = await fixture(t);
-  const config = factoryMcpConfig(f.view.id, f.base).mcpServers["devr-factory"];
+  const config = factoryMcpConfig(f.view.id, f.base).mcpServers["miniFac-factory"];
   const transport = new StdioClientTransport({ command: config.command, args: config.args, cwd: config.cwd, stderr: "pipe" });
   const client = new Client({ name: "launcher-test", version: "1.0.0" });
   t.after(() => client.close());
@@ -464,7 +464,7 @@ test("guided stage prompts collect human build limits and keep Ask separate from
 });
 test("native cancellation aborts the bounded documentation worker without accepting a late result", async (t) => {
   const f = await fixture(t, { pauseDocumentation: true, elicit: (params) => ({
-    action: "accept", content: { choice: "authorize" in params.requestedSchema.properties ? "approve" : "cancel_operation", authorize: true },
+    action: "accept", content: { choice: "requestedSchema" in params && "authorize" in params.requestedSchema.properties ? "approve" : "cancel_operation", authorize: true },
   }) });
   const request = await draftFor(f);
   await f.confirm(request.id);

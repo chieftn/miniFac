@@ -209,12 +209,12 @@ test("changed consultation inputs invalidate an unapproved draft until it is reg
   assert.ok(view.revisions[1].approvedAt);
   assert.equal(view.run, undefined);
 });
-test("kaizen requires human exercise and discussion; only approved guidance affects future requests", async (t) => {
+test("reflection requires human exercise and discussion; only approved guidance affects future requests", async (t) => {
   const f = await prepared(t);
   let view = await build(f, "yolo");
-  await assert.rejects(publishImprovement(f.sessions, view.id), /Run and assess/);
+  await assert.rejects(publishImprovement(f.sessions, view.id), /Evaluate.*Reflect/);
   view = await confirmAction(f.sessions, view.id, { type: "inspect_run" });
-  await assert.rejects(publishImprovement(f.sessions, view.id), /Run and assess/);
+  await assert.rejects(publishImprovement(f.sessions, view.id), /Evaluate.*Reflect/);
   view = await confirmAction(f.sessions, view.id, { type: "assess", commands: "npm start; curl.exe /greet", observations: "I exercised the service and noticed a missing rejection case.", outcome: "changes_requested" });
   await assert.rejects(publishImprovement(f.sessions, view.id), /Discuss/);
   view = await recordExchange(f.sessions, view.id, "What omission caused this finding?", "Success-only acceptance criteria omitted rejection behavior.");

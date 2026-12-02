@@ -36,7 +36,7 @@ function waveContext(env: NodeJS.ProcessEnv) {
   const tabid = env.WAVETERM_TABID;
   const token = env.WAVETERM_JWT;
   if (!blockid || !uuid.test(blockid) || !tabid || !uuid.test(tabid) || !token) {
-    throw new Error("Automatic layout requires an initialized Wave terminal. Run devr inside Wave.");
+    throw new Error("Automatic layout requires an initialized Wave terminal. Run miniFac inside Wave.");
   }
   let claims: { sock?: string; blockid?: string; procroute?: boolean; conn?: string };
   try { claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")); }

@@ -1,4 +1,4 @@
-# Wave session workbench
+# miniFac session workbench
 
 The session is the durable collaboration around **one project/design engagement**, across sittings and improvement cycles. Wave is its text/graphical surface, not its state store. The existing factory remains the implementation engine.
 
@@ -9,22 +9,22 @@ The session is the durable collaboration around **one project/design engagement*
 Install the PowerShell command once from this repository:
 
 ```powershell
-npm run devr:install
+npm run miniFac:install
 ```
 
 Open a new PowerShell terminal **inside Wave**, then run this from any directory:
 
 ```powershell
-devr
+miniFac
 ```
 
 The picker lists saved sessions by title and stage; select a number, or **N** to create a new engagement. No session ID or copied launcher command is required. **R** refreshes the list and **Q** exits the picker, returning to PowerShell.
 
-Selection opens the read-only graphical companion and hands the terminal over to the saved Copilot conversation. A startup `--interactive` prompt asks Copilot to read current state, report the stage, and present native workflow choices. This starts a model turn (and consumes normal Copilot credits), not a build or approval. No separate launcher pane or additional project shell remains. Reusing the initialized Wave terminal preserves its native Wave connection for the project explorer. Run `devr` in another Wave terminal to open another engagement; it does not switch an existing Copilot pane. First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Launch errors remain visible in the terminal.
+Selection opens the read-only graphical companion and hands the terminal over to the saved Copilot conversation. A startup `--interactive` prompt asks Copilot to read current state, report the stage, and present native workflow choices. This starts a model turn (and consumes normal Copilot credits), not a build or approval. No separate launcher pane or additional project shell remains. Reusing the initialized Wave terminal preserves its native Wave connection for the project explorer. Run `miniFac` in another Wave terminal to open another engagement; it does not switch an existing Copilot pane. First use creates an ID-bound conversation; both `miniFac-<session-id>` and older `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Launch errors remain visible in the terminal.
 
-Automatic placement anchors both new panes to the starting terminal: **Factory UI | Copilot | Project explorer**. It uses Wave 0.14.5's native `createblock` RPC with `splitleft` and `splitright`, then requests focus on the original terminal. Existing panes are not moved, replaced or closed. The adapter checks `wsh version` and rejects unverified versions rather than guessing placement. It uses only the authentication context inherited from that local Wave terminal; tokens are not passed in command arguments or saved to files. On Windows, PowerShell 7 provides the AF_UNIX socket transport that Node's Windows named-pipe transport cannot use. PowerShell 5 can still run `devr` when PowerShell 7 is installed.
+Automatic placement anchors both new panes to the starting terminal: **Factory UI | Copilot | Project explorer**. It uses Wave 0.14.5's native `createblock` RPC with `splitleft` and `splitright`, then requests focus on the original terminal. Existing panes are not moved, replaced or closed. The adapter checks `wsh version` and rejects unverified versions rather than guessing placement. It uses only the authentication context inherited from that local Wave terminal; tokens are not passed in command arguments or saved to files. On Windows, PowerShell 7 provides the AF_UNIX socket transport that Node's Windows named-pipe transport cannot use. PowerShell 5 can still run `miniFac` when PowerShell 7 is installed.
 
-When upgrading an older installation, rerun `npm run devr:install` to remove retired launcher flags from its managed profile block, then open a new PowerShell terminal. Restart a factory running older server code after stopping its managed applications and active work; the launcher refuses an incompatible workflow protocol rather than replacing that process. Relaunch Copilot to load the updated MCP tools.
+When upgrading an older installation, run `npm run miniFac:install` to replace this checkout's owned `devr` profile block and remove retired launcher flags, then open a new PowerShell terminal. Restart a factory running older server code after stopping its managed applications and active work; the launcher refuses an incompatible workflow protocol rather than replacing that process. Relaunch Copilot to load the updated MCP tools.
 
 The session already persists `projectPath` when its first buildout creates the project folder. While the native Copilot terminal is running, a lightweight watcher checks the session list every 1.5 seconds and opens that actual directory as a native preview/explorer pane to the right of the same starting terminal. An existing folder opens on session launch; a newly created folder opens when it becomes available. The watcher waits for a real directory, retries transient failures, and stops after successfully opening the explorer so it does not create duplicate panes. It also stops when Copilot exits. A focus-restoration failure after successful creation is reported without retrying pane creation. No project folder is invented or created just to populate the explorer. Reopening the session opens a new explorer for its saved folder; existing explorer panes are not reused or closed.
 
@@ -46,11 +46,11 @@ Old pending requests can be inspected or rejected. A changed state expires appro
 
 Copilot reports stage changes, evidence-backed outcomes and next decisions. Status reads can wait up to 15 seconds for a recorded update, and the companion polls every 1.5 seconds. Delivery of unsolicited updates into an idle CLI is not guaranteed. A started application is not necessarily responsive, and engine completion is not human acceptance.
 
-The installer adds a marked `devr` function to the current-user, all-hosts startup profiles of installed PowerShell versions (Windows PowerShell and PowerShell 7 on Windows). It preserves unrelated profile content and encoding, backs up existing profiles as `<profile>.devr-backup`, and updates only its own marked block on subsequent installs. Existing unmanaged `devr` definitions or blocks owned by another checkout are not overwritten. Use `--profile <file>` to choose a profile explicitly, or `--print` to inspect the generated function without installing. Remove the marked block to uninstall. It does not change your default shell or automatically launch devr when a terminal opens.
+The installer adds a marked `miniFac` function to the current-user, all-hosts startup profiles of installed PowerShell versions (Windows PowerShell and PowerShell 7 on Windows). It preserves unrelated profile content and encoding, backs up existing profiles as `<profile>.miniFac-backup`, and updates only its own marked block on subsequent installs. An owned legacy `devr` block is replaced in place; earlier `.devr-backup` files and unrelated `devr` commands are preserved. Existing unmanaged `miniFac` definitions, malformed or multiple managed blocks, or blocks owned by another checkout are not overwritten. Use `--profile <file>` to choose a profile explicitly, or `--print` to inspect the generated function without installing. Remove the marked block to uninstall. It does not change your default shell or automatically launch miniFac when a terminal opens.
 
 The installer does not create, migrate or remove Wave widgets. Remove any obsolete **Factory Sessions** button manually from your personal Wave configuration. Existing panes are never closed by installation.
 
-`devr --url http://127.0.0.1:4311` selects another local factory port; pass `--url` to the installer to persist that default. From a Wave terminal in this repository, `npm run wave` is a fallback using the same picker and project-folder watcher. Outside Wave, `devr` reports that native Wave context is required rather than opening a disconnected browser.
+`miniFac --url http://127.0.0.1:4311` selects another local factory port; pass `--url` to the installer to persist that default. From a Wave terminal in this repository, `npm run wave` is a fallback using the same picker and project-folder watcher. Outside Wave, `miniFac` reports that native Wave context is required rather than opening a disconnected browser.
 
 ### Direct session launcher / manual fallback
 
@@ -60,7 +60,7 @@ Start the factory yourself when using a direct session ID:
 npm run dev
 ```
 
-Create or select a session with `devr`. For an already-known session ID, in a **Wave terminal**, from this repository, open its graphical companion and real Copilot CLI:
+Create or select a session with `miniFac`. For an already-known session ID, in a **Wave terminal**, from this repository, open its graphical companion and real Copilot CLI:
 
 ```powershell
 npm run wave -- --session <session-id>
@@ -86,15 +86,15 @@ Use `--url http://127.0.0.1:4311` for another local factory port. Only loopback 
 
 | Stage | Human and agent interaction | Gate/output |
 | --- | --- | --- |
-| Consultation | Submit material and clarify it with Copilot in the real CLI; it records actual exchanges and an evolving design summary. | Saved, tool-reported discussion and consultation notes; the panel presents them without input forms. |
-| Generation | The same CLI conversation reads canonical wingman instructions and applicable skill procedures, reports the Generation stage, and publishes a specification when asked. | An unapproved, versioned draft with evidence, contracts, tasks, assumptions and questions. |
-| Architecture review | Negotiate through feedback and regeneration; inspect the full contract and its blocking questions. | Explicit approval of the latest revision. This never grants host-execution consent. |
-| Buildout | Authorize an objective, execution mode, repair limit, and time limit. Worker implements the approved contract. | Actual source, command results, independent reviews and source-history snapshots. |
-| Workbench review | Inspect security, performance, correctness and maintainability reports against code. | Human-selected remediation in manual mode, or bounded remediation in YOLO mode. |
-| Run & assess | Launch/stop the generated application's `npm start`, or use the real project shell. Exercise the app and record commands and observations. | Human assessment tied to a source revision, separate from engine completion. |
-| Kaizen | Discuss evidence and root causes first. Only then explicitly request an improvement draft and choose whether to adopt it. | Project-specific lessons for spec negotiation or approved shared factory guidance; another cycle in the same project. |
+| Frame | Submit material and clarify it with Copilot in the real CLI; it records actual exchanges and an evolving design summary. | Saved, tool-reported discussion and consultation notes; the panel presents them without input forms. |
+| Specify | The same CLI conversation reads canonical wingman instructions and applicable skill procedures, reports the Specify stage, and publishes a specification when asked. | An unapproved, versioned draft with evidence, contracts, tasks, assumptions and questions. |
+| Review | Negotiate through feedback and regeneration; inspect the full contract and its blocking questions. | Explicit approval of the latest revision. This never grants host-execution consent. |
+| Build | Authorize an objective, execution mode, repair limit, and time limit. Worker implements the approved contract. | Actual source, command results, independent reviews and source-history snapshots. |
+| Align | Inspect security, performance, correctness and maintainability reports against code. | Human-selected remediation in manual mode, or bounded remediation in YOLO mode. |
+| Evaluate | Launch/stop the generated application's `npm start`, or use the real project shell. Exercise the app and record commands and observations. | Human assessment tied to a source revision, separate from engine completion. |
+| Reflect | Discuss evidence and root causes first. Only then explicitly request an improvement draft and choose whether to adopt it. | Project-specific lessons for spec negotiation or approved shared factory guidance; another cycle in the same project. |
 
-In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews use bounded SDK workers. Both CLI model turns and SDK workers consume account credits; MCP reads/writes themselves do not start model calls. The graphical companion has no separate SDK conversation controls. Direct run creation/import/approval/cancellation and session-action APIs are removed; mutations use the version-bound CLI bridge. Read-only run/file APIs preserve historical evidence. Wave AI is not substituted for Copilot.
+In the connected workflow, consultation, specification negotiation and reflection stay in the same interactive Copilot CLI conversation. Buildout and independent reviews use bounded SDK workers. Both CLI model turns and SDK workers consume account credits; MCP reads/writes themselves do not start model calls. The graphical companion has no separate SDK conversation controls. Direct run creation/import/approval/cancellation and session-action APIs are removed; mutations use the version-bound CLI bridge. Read-only run/file APIs preserve historical evidence. Wave AI is not substituted for Copilot.
 
 ## Bounded autonomy
 
@@ -102,11 +102,11 @@ Manual mode is the default: implementation and four independent reviews run, the
 
 Both modes preserve the contract boundary. Revising an approved spec requires explicitly reopening architecture review, creating an unapproved revision, and approving it. A new spec approval still does not authorize execution.
 
-**Returning to buildout:** entering Run & Assess does not close an unassessed cycle. With the application stopped, a paused review still offers one scoped remediation pass within its remaining repair limits. A completed, blocked, failed, cancelled or interrupted run offers **Return to buildout: set new scope and limits on this project** from Workbench review or Run & Assess. Confirm a fresh objective, repair limit and time limit; this creates a separately bounded run on the same project and approved specification, not a silent extension of the stopped run. The worker receives prior findings, recommendations and validation as historical context, then runs fresh validation and reviews. Earlier run evidence and manual edits are preserved. Reopen architecture only to change requirements. After a recorded human assessment, use the existing next-cycle flow instead.
+**Returning to buildout:** entering Evaluate does not close an unassessed cycle. With the application stopped, a paused review still offers one scoped remediation pass within its remaining repair limits. A completed, blocked, failed, cancelled or interrupted run offers **Return to buildout: set new scope and limits on this project** from Align or Evaluate. Confirm a fresh objective, repair limit and time limit; this creates a separately bounded run on the same project and approved specification, not a silent extension of the stopped run. The worker receives prior findings, recommendations and validation as historical context, then runs fresh validation and reviews. Earlier run evidence and manual edits are preserved. Reopen architecture only to change requirements. After a recorded human assessment, use the existing next-cycle flow instead.
 
 The engine's `completed` means its checks passed and reviewers reported no blocking findings. It is not human acceptance. Exhausted bounds, conflicts and unresolved defects do not become success. No spending cap is promised: account billing is not an enforceable limit in this integration.
 
-YOLO cannot complete the human Run & Assess stage, draft factory changes without the preceding discussion, or adopt its own lessons.
+YOLO cannot complete the human Evaluate stage, draft factory changes without the preceding discussion, or adopt its own lessons.
 
 ### Process-flow corrections and evidence
 
@@ -114,7 +114,7 @@ After a run completes, select **Scope a documentation-only correction** or ask C
 
 This is a separate, at-most-two-minute SDK worker with restricted documentation writes, read-only artifact inspection and no command tools. It does not reopen the specification, reset remediation limits, install, rebuild or rerun specialist reviews. The factory verifies that only authorized documentation changed and preserves before/after source snapshots. Its verification establishes write scope, not semantic correctness or human acceptance; the content summary remains agent-reported. Failed/cancelled corrections retain partial changes and their actual resulting revision when inspectable. Concurrent source changes cause a conflict rather than silent replacement. Interrupted corrections are not resumed or marked successful after restart.
 
-The original run, reviews, checks, human assessments and kaizen adoption records remain unchanged. Documentation corrections have their own append-only history. Existing post-validation reviewers now explicitly reconcile README/startup claims with actual package scripts, generated lockfiles and final artifacts. No additional review phase or automatic guidance adoption is introduced.
+The original run, reviews, checks, human assessments and guidance adoption records remain unchanged. Documentation corrections have their own append-only history. Existing post-validation reviewers now explicitly reconcile README/startup claims with actual package scripts, generated lockfiles and final artifacts. No additional review phase or automatic guidance adoption is introduced.
 
 For managed applications, choose **Check an explicitly agreed local HTTP response** or propose `verify_readiness`: provide a loopback HTTP(S) URL, expected status and optional expected text. No port or endpoint is guessed. Requests reject credentials, queries, fragments and redirects; each check has a five-second timeout and 64 KB response limit. The factory records actual status/body evidence or failure with its application launch and source revision. Source/application changes during the check invalidate readiness. This is a point-in-time observation, not continuous monitoring or human acceptance.
 
@@ -132,7 +132,9 @@ The application must be stopped before further buildout or a new cycle. The mana
 
 On restart, active model operations and applications are marked interrupted rather than complete. The UI cannot safely claim control over an application inherited from a crashed factory; inspect and stop it externally, then explicitly confirm that it is stopped.
 
-## Kaizen and agent guidance
+## Reflect and agent guidance
+
+**Reflect** carries the spirit of **kaizen**: continuous improvement through small, deliberate changes grounded in experience. Evaluate asks whether the result works; Reflect looks back at how the work was done, including clarification, specification, implementation, review and human/agent handoffs. The aim is to preserve what worked, understand recurring friction, and tune processes and agent behaviors for subsequent cycles, not merely patch the latest artifact.
 
 Analysis reports and hands-on observations are evidence, not automatically permanent rules. Discuss whether a finding reflects a spec omission, implementation mistake, or reusable weakness before requesting a proposal.
 
@@ -154,7 +156,7 @@ The bridge is the sole supported session handoff. No context snapshot is written
 
 ## Persistence and trust
 
-Sessions live under `.devr\sessions`, run evidence under `.devr\runs`, and approved shared guidance in `.devr\factory-guidance.json`. Generated projects remain under the configured factory output root. Closing a Wave block does not delete any of them.
+For compatibility, sessions still live under `.devr\sessions`, run evidence under `.devr\runs`, and approved shared guidance in `.devr\factory-guidance.json`. Specification format markers and schema IDs also retain their existing `devr` identifiers. The rebrand does not move or rewrite saved work. Generated projects remain under the configured factory output root. Closing a Wave block does not delete any of them.
 
 The service remains loopback-only with the existing Host/Origin checks. **Neither Wave nor this workbench is a sandbox.** Explicitly authorized generated install/test/build/start scripts execute on the host. A reduced child environment and process-tree stop controls do not isolate host files or the network. Use a disposable environment for untrusted designs and generated code. Do not supply sensitive interview material without permission.
 

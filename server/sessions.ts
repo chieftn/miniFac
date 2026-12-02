@@ -305,8 +305,8 @@ export class Sessions {
     return actual;
   }
   private requireAssessment(session: FactorySession) {
-    if (!this.cycle(session).assessment) throw new Error("Run and assess the project before kaizen.");
-    if (session.stage !== "kaizen") throw new Error("Enter kaizen before discussing or adopting improvements.");
+    if (!this.cycle(session).assessment) throw new Error("Evaluate the project before entering Reflect.");
+    if (session.stage !== "kaizen") throw new Error("Enter Reflect before discussing or adopting improvements.");
   }
   private evidence(session: FactorySession) {
     const content = `${session.notes}\n${session.messages.filter((message) => message.author === "human").map((message) => message.text).join("\n")}`;
@@ -470,7 +470,7 @@ export class Sessions {
       case "next_cycle": {
         this.requireAssessment(session);
         this.requireNoApplication(session);
-        if (!session.messages.some((message) => message.author === "kaizen" && message.at >= cycle.assessment!.at)) throw new Error("Discuss kaizen before beginning another cycle.");
+        if (!session.messages.some((message) => message.author === "kaizen" && message.at >= cycle.assessment!.at)) throw new Error("Discuss lessons in Reflect before beginning another cycle.");
         cycle.closedAt = now();
         session.cycles.push({ number: cycle.number + 1, objective: action.objective, startedAt: now(), runIds: [] });
         const last = session.revisions.at(-1);

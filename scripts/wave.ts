@@ -39,6 +39,7 @@ function copilotArgs(sessionId: string, resume: boolean, conversationId?: string
   return [
     ...(conversationId ? ["--session-id", conversationId] : [resume ? "--resume" : "--name", `devr-${sessionId}`]),
     "--additional-mcp-config", `@${factoryMcpPath(sessionId, stateRoot)}`,
+    "--interactive", "Read factory_session, report the saved stage and any active work, then call factory_workflow next to guide me. Keep questions, approvals, Ask and cancellation in this CLI. Do not start a build or approve anything without genuine factory confirmation. Treat the graphical panel as read-only status and evidence.",
   ];
 }
 export function terminalCopilot(args: string[], cwd: string, platform = process.platform): WaveCommand {
@@ -206,12 +207,14 @@ async function main() {
   const commands = wavePlan(session, base, values.resume, { reuseTerminal: true });
   if (values.print) { console.log(JSON.stringify(commands, null, 2)); return; }
   if (!process.env.WAVETERM_BLOCKID) throw new Error("Run this launcher inside a Wave terminal.");
+  const { probeFactory } = await import("./wave-picker.js");
+  if (!await probeFactory(base)) throw new Error("Start this repository's factory before opening a direct session.");
   console.log("The current terminal will run Copilot; the factory panel opens alongside it.");
   console.log("Its project folder opens in Wave's explorer once available.");
   await openWorkspace(session, base, { resume: values.resume, reuseTerminal: true });
   console.log(`Session context: ${path.join(factoryRoot, ".devr", "session-context", `${session.id}.txt`)}`);
   console.log("Copilot is configured with live factory tools. Say: Connect to my factory session and guide me through consultation.");
-  console.log("The Wave panel shows tool-reported discussion, published drafts and requests awaiting your explicit confirmation.");
+  console.log("The Wave companion presents saved discussion, drafts and results; decisions and explicit confirmations stay in Copilot.");
   console.log("The context file remains an optional fallback, not the live connection.");
   console.log(`Refresh live context from the factory directory: npm run wave -- --session ${session.id} --context`);
   console.log("The project explorer opens automatically once the session has a project folder.");

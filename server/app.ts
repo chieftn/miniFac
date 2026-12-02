@@ -4,6 +4,7 @@ import { approveSchema, createRunSchema } from "../shared/types.js";
 import type { Orchestrator } from "./orchestrator.js";
 import { Workspace } from "./workspace.js";
 import type { Sessions } from "./sessions.js";
+import { workflowProtocol } from "../shared/workflow.js";
 
 export function createApp(manager: Orchestrator, port: number, sessions?: Sessions, factoryRoot?: string) {
   const app = express();
@@ -19,7 +20,7 @@ export function createApp(manager: Orchestrator, port: number, sessions?: Sessio
     next();
   });
   app.use(express.json({ limit: "80kb" }));
-  app.get("/api/health", (_req, res) => res.json({ ok: true, ...(factoryRoot ? { factoryRoot } : {}) }));
+  app.get("/api/health", (_req, res) => res.json({ ok: true, workflowProtocol, ...(factoryRoot ? { factoryRoot } : {}) }));
   if (sessions) {
     app.get("/api/sessions", (_req, res) => res.json(sessions.list()));
     app.post("/api/sessions", async (req, res) => res.status(201).json(await sessions.create(req.body)));
@@ -30,6 +31,7 @@ export function createApp(manager: Orchestrator, port: number, sessions?: Sessio
       res.json(await sessions.bridgeDecision(req.params.id, req.params.requestId, req.body));
     });
     app.post("/api/sessions/:id/actions", async (req, res) => res.json(await sessions.action(req.params.id, req.body)));
+    app.post("/api/sessions/:id/cancel-operation", async (req, res) => res.json(await sessions.cancelOperation(req.params.id, req.body)));
     app.get("/api/sessions/:id/context", async (req, res) => res.json(await sessions.context(req.params.id)));
     app.get("/api/sessions/:id/files", async (req, res) => {
       res.json(await sessions.files(req.params.id, typeof req.query.path === "string" ? req.query.path : undefined));

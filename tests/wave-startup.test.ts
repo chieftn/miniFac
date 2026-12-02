@@ -23,7 +23,7 @@ async function temporary(t: TestContext) {
 }
 async function api(t: TestContext) {
   const sessions: SessionView[] = [];
-  let health: unknown = { ok: true, factoryRoot };
+  let health: unknown = { ok: true, factoryRoot, workflowProtocol: 1 };
   const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json");
     const url = new URL(request.url!, "http://localhost");
@@ -88,6 +88,8 @@ test("startup refuses unrelated or outdated listeners and never replaces an occu
   await assert.rejects(ensureFactory(f.base, { run: async () => { starts++; } }), /Another checkout/);
   f.health({ ok: true });
   await assert.rejects(ensureFactory(f.base, { run: async () => { starts++; } }), /older factory/);
+  f.health({ ok: true, factoryRoot });
+  await assert.rejects(ensureFactory(f.base, { run: async () => { starts++; } }), /outdated for the CLI workflow/);
   assert.equal(starts, 0);
   await assert.rejects(ensureFactory("https://example.com", { run: async () => { starts++; } }), /loopback/);
 });

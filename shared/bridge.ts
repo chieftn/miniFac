@@ -14,6 +14,7 @@ export const bridgeIntentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("inspect_run") }).strict(),
   z.object({ type: z.literal("start_project") }).strict(),
   z.object({ type: z.literal("stop_project") }).strict(),
+  z.object({ type: z.literal("acknowledge_project_stopped") }).strict(),
   z.object({
     type: z.literal("assess"), observations: text, commands: text,
     outcome: z.enum(["accepted", "changes_requested"]),
@@ -46,5 +47,5 @@ export const bridgeDecisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("reject") }).strict(),
 ]);
 export type BridgeState = {
-  version: string; session: SessionView;
+  version: string; session: SessionView; workflowProtocol: number;
 };

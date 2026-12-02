@@ -7,6 +7,8 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema, type ElicitRequest, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { createFactoryMcp } from "../scripts/factory-mcp.js";
 import { factoryMcpConfig, wavePlan } from "../scripts/wave.js";
 import { Store } from "../server/store.js";
@@ -18,14 +20,25 @@ import { createApp, errorHandler } from "../server/app.js";
 import type { AgentDriver } from "../server/agents.js";
 import { sampleSpecification } from "./spec-fixture.js";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: {
+  elicit?: (params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>;
+  pauseImplementation?: boolean; pauseArchitecture?: boolean;
+} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "devr-bridge-"));
   const roles: string[] = [];
   const guidance = new FactoryGuidance(path.join(root, "guidance.json"));
   const raw: AgentDriver = {
     async execute(request) {
       roles.push(request.role);
+      if (options.pauseArchitecture && request.role === "session-architect") {
+        await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+        return request.schema.parse(sampleSpecification());
+      }
       if (["implementation", "remediation"].includes(request.role)) {
+        if (options.pauseImplementation) await new Promise((_, reject) => {
+          if (request.signal.aborted) reject(request.signal.reason);
+          else request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+        });
         const tool = request.tools.find((item) => item.name === "project_write")!;
         await tool.handler!({ path: "package.json", content: JSON.stringify({ scripts: { test: "node --test", build: "node --check service.cjs", start: "node service.cjs" } }) },
           { sessionId: "test", toolCallId: "test", toolName: "project_write", arguments: {} });
@@ -60,7 +73,9 @@ async function fixture(t: TestContext) {
   const mcp = createFactoryMcp(base, view.id);
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await mcp.connect(serverTransport);
-  const client = new Client({ name: "factory-test", version: "1.0.0" });
+  const client = new Client({ name: "factory-test", version: "1.0.0" },
+    options.elicit ? { capabilities: { elicitation: { form: {} } } } : undefined);
+  if (options.elicit) client.setRequestHandler(ElicitRequestSchema, (request) => options.elicit!(request.params));
   await client.connect(clientTransport);
   t.after(async () => { await client.close(); await mcp.close(); });
   async function tool(name: string, args: Record<string, unknown> = {}) {
@@ -71,6 +86,10 @@ async function fixture(t: TestContext) {
   }
   const state = () => sessions.bridge(view.id);
   const confirm = async (id: string, approve = true) => {
+    if (options.elicit && approve) {
+      await tool("factory_confirm_action", { requestId: id });
+      return sessions.view(view.id);
+    }
     const response = await fetch(`${base}/api/sessions/${view.id}/bridge-requests/${id}/decision`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(approve ? { decision: "approve", confirm: true } : { decision: "reject" }),
@@ -81,8 +100,8 @@ async function fixture(t: TestContext) {
   };
   return { root, view, sessions, manager, roles, guidance, base, client, tool, state, confirm };
 }
-test("the real MCP protocol drives consultation, specification, gated buildout and collaborative kaizen", async (t) => {
-  const f = await fixture(t);
+test("native MCP confirmations drive consultation, specification, gated buildout and collaborative kaizen", async (t) => {
+  const f = await fixture(t, { elicit: () => ({ action: "accept", content: { choice: "approve" } }) });
   const tools = await f.client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === "factory_request_action"));
   assert.ok(!tools.tools.some((tool) => /execute|approve_action/.test(tool.name)));
@@ -217,7 +236,147 @@ test("Wave's generated MCP configuration starts an actual stdio bridge without a
   assert.equal(live.stage, "consultation");
   const args = wavePlan(f.view, f.base)[1].args;
   assert.ok(args.includes("--additional-mcp-config"));
-  assert.match(args.at(-1)!, /\.json$/);
+  assert.match(args[args.indexOf("--additional-mcp-config") + 1], /\.json$/);
+  assert.ok(args.includes("--interactive"));
   assert.deepEqual(f.roles, []);
   await assert.rejects(f.tool("factory_run_evidence", { runId: "11223344-1122-4122-8122-112233445566" }), /belonging/);
+});
+
+async function draftFor(f: Awaited<ReturnType<typeof fixture>>) {
+  let live = await f.tool("factory_session");
+  await f.tool("factory_record_exchange", { expectedVersion: live.version, userMessage: "A bounded greeting service",
+    assistantMessage: "We will draft only.", consultation: "A bounded greeting service" });
+  live = await f.tool("factory_session");
+  await f.tool("factory_publish_specification", { expectedVersion: live.version, specification: sampleSpecification() });
+  live = await f.tool("factory_session");
+  await f.tool("factory_request_action", { expectedVersion: live.version, reason: "Review this exact draft", action: { type: "approve_spec", revision: 1 } });
+  return (await f.state()).session.copilot!.requests.at(-1)!;
+}
+
+for (const response of [
+  { action: "cancel" }, { action: "decline" },
+  { action: "accept", content: { choice: "pause" } },
+  { action: "accept", content: { choice: "ask" } },
+  { action: "accept", content: { choice: "reject" } },
+] as ElicitResult[]) {
+  test(`native confirmation ${response.content?.choice ?? response.action} never grants permission`, async (t) => {
+    const prompts: ElicitRequest["params"][] = [];
+    const f = await fixture(t, { elicit: (params) => { prompts.push(params); return response; } });
+    const request = await draftFor(f);
+    const result = await f.tool("factory_confirm_action", { requestId: request.id });
+    assert.ok(["pause", "ask", "rejected"].includes(result.outcome));
+    const saved = await f.state();
+    assert.equal(saved.session.revisions[0].approvedAt, undefined);
+    assert.equal(saved.session.copilot!.requests[0].status, response.content?.choice === "reject" ? "rejected" : "pending");
+    assert.equal(saved.session.run, undefined);
+    assert.match(prompts[0].message, /Complete contract to review/);
+    assert.match(prompts[0].message, new RegExp(request.basis));
+    assert.deepEqual(f.roles, []);
+  });
+}
+test("native confirmation fails closed without elicitation, with fabricated approval, or after state changes", async (t) => {
+  const unsupported = await fixture(t);
+  const pending = await draftFor(unsupported);
+  await assert.rejects(unsupported.tool("factory_confirm_action", { requestId: pending.id }), /does not support native MCP elicitation/);
+  await assert.rejects(unsupported.tool("factory_confirm_action", { requestId: pending.id, approved: true }), /approved|Unrecognized/i);
+  let mutate = async () => {};
+  const f = await fixture(t, { elicit: async () => {
+    await mutate();
+    return { action: "accept", content: { choice: "approve" } };
+  } });
+  const request = await draftFor(f);
+  mutate = async () => { await f.sessions.action(f.view.id, { type: "intake", notes: "Changed while the prompt was open" }); };
+  await assert.rejects(f.tool("factory_confirm_action", { requestId: request.id }), /Session changed/);
+  const saved = await f.state();
+  assert.equal(saved.session.revisions[0].approvedAt, undefined);
+  assert.equal(saved.session.copilot!.requests[0].status, "failed");
+});
+test("expired requests remain rejectable and interrupting a confirmation cannot execute a late approval", async (t) => {
+  let release!: (response: ElicitResult) => void;
+  let shown!: () => void;
+  const promptShown = new Promise<void>((resolve) => { shown = resolve; });
+  let stale = false;
+  const f = await fixture(t, { elicit: async (params) => {
+    if (stale) {
+      assert.match(params.message, /EXPIRED/);
+      assert.ok(params.mode !== "url");
+      assert.ok(!JSON.stringify(params.requestedSchema).includes('"approve"'));
+      return { action: "accept", content: { choice: "reject" } };
+    }
+    shown();
+    return new Promise<ElicitResult>((resolve) => { release = resolve; });
+  } });
+  const request = await draftFor(f);
+  const controller = new AbortController();
+  const waiting = f.client.callTool({ name: "factory_confirm_action", arguments: { requestId: request.id } }, undefined,
+    { signal: controller.signal }).then(() => assert.fail("Interrupted confirmation returned approval"), (error) => error);
+  await promptShown;
+  controller.abort();
+  await waiting;
+  release({ action: "accept", content: { choice: "approve" } });
+  await delay(50);
+  assert.equal((await f.state()).session.revisions[0].approvedAt, undefined);
+  assert.equal((await f.state()).session.copilot!.requests[0].status, "pending");
+  await f.sessions.action(f.view.id, { type: "intake", notes: "Changed after interruption" });
+  stale = true;
+  const rejected = await f.tool("factory_confirm_action", { requestId: request.id });
+  assert.equal(rejected.outcome, "rejected");
+  assert.equal((await f.state()).session.copilot!.requests[0].status, "rejected");
+});
+test("guided stage prompts collect human build limits and keep Ask separate from cancellation", async (t) => {
+  const answers: ElicitResult[] = [];
+  const f = await fixture(t, { pauseImplementation: true, elicit: () => {
+    assert.ok(answers.length, "Unexpected extra prompt");
+    return answers.shift()!;
+  } });
+  const request = await draftFor(f);
+  answers.push({ action: "accept", content: { choice: "approve" } });
+  await f.tool("factory_confirm_action", { requestId: request.id });
+  answers.push({ action: "accept", content: { choice: "build" } },
+    { action: "accept", content: { objective: "Only the agreed greeting API", mode: "manual", maxRounds: 0, maxMinutes: 2 } },
+    { action: "cancel" });
+  const paused = await f.tool("factory_workflow", {});
+  assert.equal(paused.outcome, "pause");
+  assert.equal((await f.state()).session.run, undefined);
+  const buildRequest = (await f.state()).session.copilot!.requests.at(-1)!;
+  assert.deepEqual(buildRequest.action, { type: "build", objective: "Only the agreed greeting API", mode: "manual", maxRounds: 0, maxMinutes: 2 });
+  answers.push({ action: "accept", content: { choice: "approve" } });
+  await f.tool("factory_confirm_action", { requestId: buildRequest.id });
+  for (let i = 0; i < 100 && !f.roles.includes("implementation"); i++) await delay(10);
+  assert.ok(f.roles.includes("implementation"));
+  const before = await f.state();
+  const ask = await f.tool("factory_workflow", { mode: "ask" });
+  assert.equal(ask.outcome, "ask");
+  assert.equal((await f.state()).version, before.version);
+  await f.tool("factory_record_exchange", { expectedVersion: before.version, userMessage: "What is running?",
+    assistantMessage: "The implementation worker is active; completion has not been reported." });
+  assert.equal((await f.state()).session.run!.status, "implementing");
+  answers.push({ action: "cancel" });
+  await f.tool("factory_workflow", { mode: "cancel" });
+  assert.equal((await f.state()).session.run!.status, "implementing", "dismissing a menu must not cancel work");
+  answers.push({ action: "accept", content: { choice: "cancel_build" } }, { action: "accept", content: { choice: "approve" } });
+  await f.tool("factory_workflow", { mode: "cancel" });
+  const after = await f.state();
+  assert.equal(after.session.run!.status, "cancelled");
+  assert.equal(after.session.cycles[0].assessment, undefined);
+  assert.equal(after.session.revisions[0].number, 1);
+  assert.equal(answers.length, 0);
+});
+test("native cancellation aborts an SDK operation and a late worker result cannot publish a draft", async (t) => {
+  const f = await fixture(t, { pauseArchitecture: true, elicit: (params) => ({
+    action: "accept", content: { choice: params.message.startsWith("Stop factory") ? "approve" : "cancel_operation" },
+  }) });
+  await f.sessions.action(f.view.id, { type: "intake", notes: "A bounded greeting service" });
+  const generation = f.sessions.action(f.view.id, { type: "generate" }).then(() => assert.fail("Cancelled worker published"), (error) => error);
+  for (let i = 0; i < 100 && !f.roles.includes("session-architect"); i++) await delay(10);
+  assert.ok(f.roles.includes("session-architect"));
+  await assert.rejects(f.sessions.cancelOperation(f.view.id, { expectedVersion: "outdated", operation: "session-architect" }), /Session changed/);
+  const cancelled = await f.tool("factory_workflow", { mode: "cancel" });
+  assert.equal(cancelled.outcome, "cancellation_requested");
+  await generation;
+  const saved = await f.state();
+  assert.equal(saved.session.operation, undefined);
+  assert.equal(saved.session.revisions.length, 0);
+  assert.equal(saved.session.stage, "consultation");
+  assert.ok(saved.session.messages.some((item) => item.text.includes("Requested cancellation")));
 });

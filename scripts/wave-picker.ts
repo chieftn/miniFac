@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { FactorySession, SessionView } from "../shared/sessions.js";
 import { stageNames } from "../shared/sessions.js";
+import { workflowProtocol } from "../shared/workflow.js";
 import { factoryGet, factoryRoot, localBase, openWorkspace, runWaveCommand, waveCommand, waveProcess, type WaveCommand } from "./wave.js";
 
 function refused(error: unknown): boolean {
@@ -20,12 +21,15 @@ export async function probeFactory(base: string, root = factoryRoot) {
     if (refused(error)) return false;
     throw new Error("The factory address is unresponsive. Check the existing service; no second factory was started.", { cause: error });
   }
-  let health: { ok?: boolean; factoryRoot?: string };
+  let health: { ok?: boolean; factoryRoot?: string; workflowProtocol?: number };
   try { health = await response.json(); }
   catch { throw new Error("Another or outdated service occupies the factory port. It was not stopped or replaced."); }
   const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
   if (!response.ok || !health.ok || typeof health.factoryRoot !== "string" || normalize(health.factoryRoot) !== normalize(root)) {
     throw new Error("Another checkout or an older factory occupies this port. Restart this repository's factory once to enable the picker. Nothing was stopped.");
+  }
+  if (health.workflowProtocol !== workflowProtocol) {
+    throw new Error("This factory is outdated for the CLI workflow. Stop any managed application and restart this repository's factory, then run devr again. Nothing was stopped or replaced.");
   }
   return true;
 }

@@ -20,17 +20,29 @@ devr
 
 The picker lists saved sessions by title and stage; select a number, or **N** to create a new engagement. No session ID or copied launcher command is required. **R** refreshes the list and **Q** exits the picker, returning to PowerShell.
 
-Selection opens the guided factory panel and hands the terminal over to the saved Copilot conversation. No separate launcher pane or additional project shell remains. Reusing the initialized Wave terminal preserves its native Wave connection for the project explorer. Run `devr` in another Wave terminal to open another engagement; it does not switch an existing Copilot pane. First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Launch errors remain visible in the terminal.
+Selection opens the read-only graphical companion and hands the terminal over to the saved Copilot conversation. A startup `--interactive` prompt asks Copilot to read current state, report the stage, and present native workflow choices. This starts a model turn (and consumes normal Copilot credits), not a build or approval. No separate launcher pane or additional project shell remains. Reusing the initialized Wave terminal preserves its native Wave connection for the project explorer. Run `devr` in another Wave terminal to open another engagement; it does not switch an existing Copilot pane. First use creates an ID-bound conversation; existing `devr-<session-id>` named conversations are located from their local metadata and resumed by ID. Conversation transcripts are not read by the launcher. Close a previous live CLI for that session before reopening it. Launch errors remain visible in the terminal.
 
 Automatic placement anchors both new panes to the starting terminal: **Factory UI | Copilot | Project explorer**. It uses Wave 0.14.5's native `createblock` RPC with `splitleft` and `splitright`, then requests focus on the original terminal. Existing panes are not moved, replaced or closed. The adapter checks `wsh version` and rejects unverified versions rather than guessing placement. It uses only the authentication context inherited from that local Wave terminal; tokens are not passed in command arguments or saved to files. On Windows, PowerShell 7 provides the AF_UNIX socket transport that Node's Windows named-pipe transport cannot use. PowerShell 5 can still run `devr` when PowerShell 7 is installed.
 
-An already-installed `devr` function points at this checkout's scripts, so this layout update needs no profile reinstall or factory restart. It applies to the next launch, not panes already open.
+An already-installed `devr` function points at this checkout's scripts, so no profile reinstall is needed. The CLI-workflow update does require restarting a factory running older server code. Stop its managed applications first; the launcher refuses an incompatible workflow protocol rather than replacing that process. Relaunch Copilot to load the updated MCP tools.
 
 The session already persists `projectPath` when its first buildout creates the project folder. While the native Copilot terminal is running, a lightweight watcher checks the session list every 1.5 seconds and opens that actual directory as a native preview/explorer pane to the right of the same starting terminal. An existing folder opens on session launch; a newly created folder opens when it becomes available. The watcher waits for a real directory, retries transient failures, and stops after successfully opening the explorer so it does not create duplicate panes. It also stops when Copilot exits. A focus-restoration failure after successful creation is reported without retrying pane creation. No project folder is invented or created just to populate the explorer. Reopening the session opens a new explorer for its saved folder; existing explorer panes are not reused or closed.
 
 If a creation request loses its response, Wave may already have opened the pane. The watcher reports that uncertainty and stops rather than blindly creating duplicates. Check the workspace before reopening.
 
-If needed, the picker starts the factory in its own visible Wave terminal and waits for HTTP readiness. An already-running factory must identify this repository; a different checkout, outdated service or occupied port is reported, not killed or replaced. After upgrading from an older factory, restart that factory once. The picker never launches the generated application, authorizes a build, or starts a model turn.
+If needed, the picker starts the factory in its own visible Wave terminal and waits for HTTP readiness. An already-running factory must identify this repository and the compatible workflow protocol; a different checkout, outdated service or occupied port is reported, not killed or replaced. The picker itself does not launch a model; after selection, Copilot's startup guidance does. Neither action authorizes a build or launches the generated application.
+
+### CLI interaction and cancellation
+
+Say **“What's next?”** for a stage-specific prompt, **“Ask”** to return to ordinary conversation, **“Status”** for recorded progress and blockers, or **“Cancel active work”** to review the current cancellation target. Questions and drafting stay in this conversation; SDK sessions are execution/review workers, not a competing chat.
+
+`factory_workflow` offers only the current stage's choices. Build scope, execution mode, repair bounds, actual assessment evidence, and next-cycle objectives are collected in native MCP forms. `factory_confirm_action` displays the exact saved action, source-state binding, project revision, run, and applicable host-execution or human-attestation warning. Approval is obtained from the client's elicitation response, never from a model-supplied `approved` argument.
+
+**Ask**, **Pause**, declined/cancelled forms, and an interrupted confirmation grant no approval. They do not stop existing workers. Ask returns to conversation rather than reopening the menu immediately. Explicitly confirmed cancellation stops the bound build/review run, or requests abort of the current SDK operation; a late result from an aborted operation cannot publish a draft. Stopping a generated application is a separate choice. No cancellation deletes the session or its saved history.
+
+Old pending requests can be inspected or rejected. A changed state expires approval rather than rebinding the request to new material. Missing native elicitation support fails closed: reconnect with an interactive client; no UI checkbox or ordinary chat response is substituted.
+
+Copilot reports stage changes, evidence-backed outcomes and next decisions. Status reads can wait up to 15 seconds for a recorded update, and the companion polls every 1.5 seconds. Delivery of unsolicited updates into an idle CLI is not guaranteed. A started application is not necessarily responsive, and engine completion is not human acceptance.
 
 The installer adds a marked `devr` function to the current-user, all-hosts startup profiles of installed PowerShell versions (Windows PowerShell and PowerShell 7 on Windows). It preserves unrelated profile content and encoding, backs up existing profiles as `<profile>.devr-backup`, and updates only its own marked block on subsequent installs. Existing unmanaged `devr` definitions or blocks owned by another checkout are not overwritten. Use `--profile <file>` to choose a profile explicitly, or `--print` to inspect the generated function without installing. Remove the marked block to uninstall. It does not change your default shell or automatically launch devr when a terminal opens.
 
@@ -46,15 +58,15 @@ Start the factory yourself when using a direct session ID:
 npm run dev
 ```
 
-Open `http://127.0.0.1:4310/sessions` and create a session. In a **Wave terminal**, from this repository, open its graphical panel and real Copilot CLI:
+Create or select a session with `devr`. For an already-known session ID, in a **Wave terminal**, from this repository, open its graphical companion and real Copilot CLI:
 
 ```powershell
 npm run wave -- --session <session-id>
 ```
 
-The direct launcher uses the same version-checked native layout adapter and runs Copilot in the current terminal. It requires initialized local Wave context with `wsh` available, an already-running local factory, an installed/authenticated Copilot CLI, and PowerShell 7 on Windows. It does not install software, alter Wave settings, start a model request, approve execution, or start the generated app. Running the direct launcher again opens more blocks but does not create another factory session.
+The direct launcher uses the same version-checked native layout adapter and runs Copilot in the current terminal. It requires initialized local Wave context with `wsh` available, an already-running compatible factory, an installed/authenticated Copilot CLI with native MCP elicitation, and PowerShell 7 on Windows. It starts the guidance turn, not execution or the generated app. It does not install software or alter Wave settings. Running the direct launcher again opens more blocks but does not create another factory session.
 
-The CLI starts with a session-bound MCP bridge supplied through `--additional-mcp-config`; no global Copilot configuration is changed. In that Copilot terminal, say **"Connect to my factory session and guide me through consultation."** Copilot can read the current stage, record discussion, publish drafts, and propose the next action. The adjacent panel reflects those tool-reported updates and presents exact actions for your confirmation.
+The CLI starts with a session-bound MCP bridge supplied through `--additional-mcp-config`; no global Copilot configuration is changed. It reads the saved stage and offers guidance automatically. Copilot records discussion, publishes drafts, and presents exact actions for human confirmation in the terminal. The companion reflects saved state and evidence; it submits no workflow mutations and has no session selector. Choose sessions in the terminal so the graphical view cannot silently diverge from the CLI's binding.
 
 Before any project exists, the CLI opens in the factory directory. After buildout, reopen it to start in the project directory. No additional project shell is opened; you can open one manually in Wave if needed. Existing terminals are never silently moved to another directory.
 
@@ -72,7 +84,7 @@ Use `--url http://127.0.0.1:4311` for another local factory port. Only loopback 
 
 | Stage | Human and agent interaction | Gate/output |
 | --- | --- | --- |
-| Consultation | Whiteboard, discuss and write with Copilot in the real CLI; it records meaningful exchanges and an evolving design summary. Existing notes can also be supplied through the panel. | Saved, tool-reported discussion and consultation notes. Image/file intake is not implemented in the panel. |
+| Consultation | Submit material and clarify it with Copilot in the real CLI; it records actual exchanges and an evolving design summary. | Saved, tool-reported discussion and consultation notes; the panel presents them without input forms. |
 | Generation | The same CLI conversation reads canonical wingman instructions and applicable skill procedures, reports the Generation stage, and publishes a specification when asked. | An unapproved, versioned draft with evidence, contracts, tasks, assumptions and questions. |
 | Architecture review | Negotiate through feedback and regeneration; inspect the full contract and its blocking questions. | Explicit approval of the latest revision. This never grants host-execution consent. |
 | Buildout | Authorize an objective, execution mode, repair limit, and time limit. Worker implements the approved contract. | Actual source, command results, independent reviews and source-history snapshots. |
@@ -80,7 +92,7 @@ Use `--url http://127.0.0.1:4311` for another local factory port. Only loopback 
 | Run & assess | Launch/stop the generated application's `npm start`, or use the real project shell. Exercise the app and record commands and observations. | Human assessment tied to a source revision, separate from engine completion. |
 | Kaizen | Discuss evidence and root causes first. Only then explicitly request an improvement draft and choose whether to adopt it. | Project-specific lessons for spec negotiation or approved shared factory guidance; another cycle in the same project. |
 
-In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews still use the factory's SDK engine. Both CLI model turns and SDK agents consume account credits; MCP reads/writes themselves do not start model calls. The panel's separate SDK generation/discussion controls remain available as a manual fallback, not the primary conversation. Wave AI is not substituted for Copilot.
+In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews still use the factory's SDK engine. Both CLI model turns and SDK agents consume account credits; MCP reads/writes themselves do not start model calls. The graphical companion has no separate SDK conversation controls. Existing lifecycle APIs remain for compatibility, but are not exposed as UI forms or unrestricted MCP action tools. Wave AI is not substituted for Copilot.
 
 ## Bounded autonomy
 
@@ -112,9 +124,9 @@ The guidance remains subordinate to the approved contract, permissions and human
 
 ## Live Copilot bridge
 
-The launcher creates `.devr\session-mcp\<session-id>.json` with an absolute Node/TypeScript MCP command, the local factory URL, and this one session ID. Copilot receives `factory_session`, the canonical architecture guide, discussion recording, specification/improvement publishing, review evidence, and action-proposal tools. It has **no bridge tool for approving its own requests**.
+The launcher creates `.devr\session-mcp\<session-id>.json` with an absolute Node/TypeScript MCP command, the local factory URL, and this one session ID. Copilot receives `factory_session`, the canonical architecture guide, discussion recording, specification/improvement publishing, review evidence, action proposals, `factory_workflow`, and `factory_confirm_action`. It has **no model-callable approval flag**: confirmation requires a real native elicitation response.
 
-Copilot publishes drafts, not approvals. The panel shows each proposed action and its exact bounds or human-assessment text. Explicit confirmation uses the existing lifecycle controls; specification approval, host execution, human acceptance and guidance adoption remain distinct. Requests are bound to the session version, run and inspected source revision. If those change, the request fails rather than silently approving newer material; ask Copilot to reread and repropose. Reject requests you do not want.
+Copilot publishes drafts, not approvals. The CLI confirmation displays each proposed action and its exact bounds or human-assessment text; the companion shows the saved request and outcome. Explicit confirmation uses the existing lifecycle controls; specification approval, host execution, human acceptance and guidance adoption remain distinct. Requests are bound to the session version, run and inspected source revision. If those change, approval fails rather than silently authorizing newer material; reread and repropose. Expired requests remain rejectable.
 
 The activity indicator means **last MCP tool activity**, not that Copilot is continuously connected or currently reasoning. Discussion records are supplied by Copilot; the CLI's full transcript, keystrokes, tool approvals and attachments are not automatically captured. Reopen or resume the CLI through the launcher after changing its MCP configuration; an already-open CLI does not acquire the bridge automatically. Restart a previously running factory after upgrading its server code.
 

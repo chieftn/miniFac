@@ -8,16 +8,20 @@ export async function collectAgentAdapters(root: string) {
   const assets = new Map<string, string>();
   const skillOwners = new Map<string, string>();
   for (const agent of (await readdir(path.join(root, "agents"), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!agent.isDirectory()) continue;
+    if (!agent.isDirectory() || agent.name === "shared") continue;
     const name = agent.name;
     if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`Invalid agent directory name: ${name}`);
     const relative = path.join("agents", name);
     const canonical = await readFile(path.join(root, relative, "AGENT.md"), "utf8");
-    const frontmatter = canonical.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const frontmatter = canonical.match(/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/);
     if (!frontmatter || frontmatter[1].match(/^name:\s*(\S+)\s*$/m)?.[1] !== name ||
-        !/^description: .+$/m.test(frontmatter[1]) || !/^tools:/m.test(frontmatter[1])) {
-      throw new Error(`Agent ${name} needs matching name, description, and explicit tools frontmatter in AGENT.md`);
+        !/^description: .+$/m.test(frontmatter[1])) {
+      throw new Error(`Agent ${name} needs matching name and description frontmatter in AGENT.md`);
     }
+    const runtime = frontmatter[1].match(/^runtime:[ \t]*(.*)$/m)?.[1].trim();
+    if (runtime === "sdk" || runtime === "bridge") continue;
+    if (runtime !== undefined) throw new Error(`Unknown agent runtime for ${name}: ${runtime}`);
+    if (!/^tools:/m.test(frontmatter[1])) throw new Error(`Native agent ${name} needs explicit tools frontmatter in AGENT.md`);
     const rolePath = `agents\\${name}`;
     assets.set(path.join(".github", "agents", `${name}.agent.md`), `${frontmatter[0]}
 
@@ -66,7 +70,7 @@ export async function syncAgentAssets(root: string, check = false) {
     try { actual = await readFile(file, "utf8"); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    if (actual === expected) continue;
+    if (actual.replace(/\r\n/g, "\n") === expected.replace(/\r\n/g, "\n")) continue;
     changed.push(relative);
     if (!check) {
       await mkdir(path.dirname(file), { recursive: true });

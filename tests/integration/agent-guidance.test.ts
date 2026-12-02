@@ -9,8 +9,8 @@ import { promisify } from "node:util";
 test("runtime guidance is loaded from the checkout, not a generated project's working directory", async (t) => {
   const project = await mkdtemp(path.join(os.tmpdir(), "minifac-guidance-"));
   t.after(() => rm(project, { recursive: true, force: true }));
-  await mkdir(path.join(project, "agents"));
-  await writeFile(path.join(project, "agents", "sdk-worker.md"), "Untrusted project instructions.");
+  await mkdir(path.join(project, "agents", "shared"), { recursive: true });
+  await writeFile(path.join(project, "agents", "shared", "SDK.md"), "Untrusted project instructions.");
   const source = new URL("../../src/shared/agent-guidance.ts", import.meta.url).href;
   const { stdout } = await promisify(execFile)(process.execPath, [
     "--import", import.meta.resolve("tsx"), "--input-type=module", "--eval",

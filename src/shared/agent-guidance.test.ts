@@ -13,6 +13,7 @@ test("guidance interpolation preserves supplied context without interpreting nes
   assert.ok(!prompt.includes("Focus: {{focus}}"));
   assert.ok(prompt.includes("Acceptance criteria: [\"Reject malformed input\"]"));
 });
+
 test("guidance rendering rejects missing and unused bindings instead of silently changing a request", () => {
   assert.throws(() => agentGuidance("sdk", { role: "implementation" }), /Missing sdk guidance binding: instructions/);
   assert.throws(() => agentGuidance("sdk", {
@@ -20,3 +21,10 @@ test("guidance rendering rejects missing and unused bindings instead of silently
   }), /Unused sdk guidance binding: unexpected/);
 });
 
+test("catalog metadata is excluded from role instructions supplied to the runtime", () => {
+  for (const role of [
+    "bridge", "implementation", "security", "performance", "correctness", "maintainability", "documentationCorrection",
+  ] as const) {
+    assert.doesNotMatch(agentGuidance(role), /^---$|^(?:name|description|runtime):/m);
+  }
+});

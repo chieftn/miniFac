@@ -15,6 +15,7 @@ import { factoryWidget, installWidget } from "../scripts/install-wave.js";
 import { watchProjectFolder } from "../scripts/wave-project.js";
 import type { WavePane } from "../scripts/wave-layout.js";
 import type { SessionView } from "../shared/sessions.js";
+import { workflowProtocol } from "../shared/workflow.js";
 
 async function temporary(t: TestContext) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "devr-wave-"));
@@ -23,7 +24,7 @@ async function temporary(t: TestContext) {
 }
 async function api(t: TestContext) {
   const sessions: SessionView[] = [];
-  let health: unknown = { ok: true, factoryRoot, workflowProtocol: 1 };
+  let health: unknown = { ok: true, factoryRoot, workflowProtocol };
   const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json");
     const url = new URL(request.url!, "http://localhost");

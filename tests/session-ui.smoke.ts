@@ -119,3 +119,44 @@ test("late session responses cannot replace the bound session after browser navi
   assert.ok(page.url().endsWith("/sessions?session=fast"));
   assert.deepEqual(errors, []);
 });
+test("the companion separates historical and legacy evidence, documentation verification and human acceptance", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const view = session();
+  const at = view.createdAt;
+  view.stage = "run_assess";
+  view.projectRevision = "new-source";
+  view.cycles[0].assessment = { at, outcome: "accepted", observations: "Historical human observation",
+    commands: "Historical human-supplied command", projectRevision: "old-source" };
+  view.run = { id: "run", brief: "Fixture", model: "", maxRounds: 0, status: "completed", createdAt: at, updatedAt: at,
+    projectPath: "C:\\fixture", round: 0, events: [],
+    reviews: [{ round: 0, projectRevision: "old-source", observer: "agent", at,
+      reports: { correctness: { summary: "Historical reviewer report", findings: [] } } }],
+    checks: [
+      { command: "npm run test", output: "Old command output", exitCode: 0, at, round: 0, projectRevision: "old-source", observer: "factory" },
+      { command: "legacy command", output: "Legacy output", exitCode: 0, at, round: 0 },
+    ] };
+  view.corrections = [{ id: "correction", runId: "run", at, objective: "Fix the README", files: ["README.md"], status: "completed",
+    beforeRevision: "old-source", afterRevision: "new-source", summary: "README corrected", snapshots: [],
+    verification: { observer: "factory", at, projectRevision: "new-source", changedFiles: ["README.md"],
+      details: "Only authorized documentation changed; no checks rerun." } }];
+  view.runtimeEvidence = [{ id: "runtime", kind: "shutdown", observer: "factory", at, outcome: "unconfirmed",
+    projectRevision: "old-source", details: "The endpoint still responded after process exit.", processExited: true, endpointUnavailable: false }];
+  const writes: string[] = [];
+  await page.route("**/api/**", (route) => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: new URL(route.request().url()).pathname.endsWith("/files") ? [] : view });
+  });
+  await page.goto(`${base}/sessions?session=${view.id}`);
+  await page.getByText(/Human attestation · historical: source has changed/).waitFor();
+  await page.getByText("Specialist findings & executed checks", { exact: true }).click();
+  await page.getByText("Agent review · historical: source has changed", { exact: true }).waitFor();
+  await page.getByText(/unbound: source revision unknown/).waitFor();
+  await page.getByText("Documentation corrections (1)", { exact: true }).click();
+  await page.getByText("Agent-reported summary: README corrected", { exact: true }).waitFor();
+  await page.getByText("Factory verification: Only authorized documentation changed; no checks rerun.", { exact: true }).waitFor();
+  await page.getByText("Factory-observed runtime evidence (1)", { exact: true }).click();
+  await page.getByRole("heading", { name: "shutdown · unconfirmed", exact: true }).waitFor();
+  assert.equal(await page.locator("form, textarea, input, select").count(), 0);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { SpecDraft } from "./specifications.js";
 import type { Run } from "./types.js";
 import type { BridgeRequest } from "./bridge.js";
+import { documentationFilesSchema, readinessSchema, type DocumentationCorrection, type RuntimeEvidence } from "./process-evidence.js";
 
 export const sessionStages = [
   "consultation", "generation", "architecture_review", "buildout",
@@ -29,11 +30,14 @@ export const sessionActionSchema = z.discriminatedUnion("type", [
     expectedRevision: z.string().optional(),
   }),
   z.object({ type: z.literal("remediate"), executionConsent: z.literal(true), notes: text, expectedRevision: z.string() }),
+  z.object({ type: z.literal("correct_documentation"), executionConsent: z.literal(true), objective: text,
+    files: documentationFilesSchema, expectedRevision: z.string() }).strict(),
   z.object({ type: z.literal("reopen_spec"), reason: text }),
   z.object({ type: z.literal("cancel_build") }),
   z.object({ type: z.literal("inspect_run") }),
   z.object({ type: z.literal("start_project"), executionConsent: z.literal(true), expectedRevision: z.string() }),
   z.object({ type: z.literal("stop_project") }),
+  z.object({ type: z.literal("verify_readiness"), ...readinessSchema.shape }).strict(),
   z.object({ type: z.literal("acknowledge_project_stopped") }),
   z.object({
     type: z.literal("assess"), observations: text, outcome: z.enum(["accepted", "changes_requested"]),
@@ -59,8 +63,8 @@ export type Improvement = z.infer<typeof improvementSchema> & {
   id: string; at: string; cycle: number; status: "proposed" | "adopted"; adoptedAt?: string;
 };
 export type ProjectApplication = {
-  status: "stopped" | "starting" | "running" | "exited" | "interrupted";
-  output: string; startedAt?: string; exitCode?: number;
+  status: "stopped" | "starting" | "running" | "exited" | "interrupted" | "stopping" | "stop_unconfirmed";
+  output: string; startedAt?: string; exitCode?: number; projectRevision?: string;
 };
 export type FactorySession = {
   id: string; title: string; notes: string; model: string; stage: SessionStage;
@@ -68,6 +72,8 @@ export type FactorySession = {
   revisions: SpecRevision[]; cycles: Cycle[]; messages: SessionMessage[]; improvements: Improvement[];
   operation?: string; error?: string; application: ProjectApplication;
   copilot?: { lastSeenAt: string; requests: BridgeRequest[] };
+  corrections?: DocumentationCorrection[];
+  runtimeEvidence?: RuntimeEvidence[];
 };
 export type SessionView = FactorySession & {
   run?: Run; projectRevision?: string; projectRevisionError?: string;

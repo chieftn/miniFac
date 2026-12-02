@@ -20,17 +20,19 @@ export function registerWorkflow(server: McpServer, options: {
     signal.throwIfAborted();
     return response.action === "accept" ? response.content : undefined;
   }
-  async function choose(message: string, choices: { id: string; label: string }[], signal: AbortSignal) {
+  async function choose(message: string, choices: { id: string; label: string }[], signal: AbortSignal, authorization = false) {
+    choices = [...choices].sort((a, b) => a.id === "pause" ? -1 : b.id === "pause" ? 1 : 0);
     const content = await form(message, {
-      type: "object", properties: { choice: { type: "string", title: "Next step",
-        enum: choices.map((item) => item.id), enumNames: choices.map((item) => item.label) } },
+      type: "object", properties: { choice: { type: "string", title: authorization ? "Decision (default: Pause)" : "Selection only (default: Pause)",
+        enum: choices.map((item) => item.id), enumNames: choices.map((item) => item.label), default: "pause" },
+        ...(authorization ? { authorize: { type: "boolean" as const, title: "I explicitly authorize the exact action shown above", default: false } } : {}) },
       required: ["choice"],
     }, signal);
     if (!content) return "pause";
     if (typeof content.choice !== "string" || !choices.some((item) => item.id === content.choice)) {
       throw new Error("Choose one of the displayed actions. No action was executed.");
     }
-    return content.choice;
+    return content.choice === "approve" && content.authorize !== true ? "pause" : content.choice;
   }
   async function confirm(requestId: string, signal: AbortSignal) {
     const state = await options.read();
@@ -42,20 +44,24 @@ export function registerWorkflow(server: McpServer, options: {
       ? state.session.improvements.find((item) => item.id === (request.action as { proposalId: string }).proposalId) : undefined;
     const host = ["build", "remediate", "start_project"].includes(request.action.type);
     const choice = await choose(
-      `Session: ${state.session.title}\nStage: ${state.session.stage}; cycle ${state.session.cycles.at(-1)?.number}\n` +
+      `Current state: ${state.session.title}\nStage: ${state.session.stage}; cycle ${state.session.cycles.at(-1)?.number}\n` +
+      `Suggested next step (not a selection or approval): ${workflowStatus(state.session).next}\n` +
       `Request: ${request.id}\nState binding: ${request.basis}\nProject revision: ${request.projectRevision ?? "No project yet"}\nRun: ${request.runId ?? "None"}\n` +
-      `Reason: ${request.reason}\nExact action:\n${JSON.stringify(request.action, null, 2)}\n` +
+      `Proposal rationale: ${request.reason}\nSelected action (not yet authorized):\n${JSON.stringify(request.action, null, 2)}\n` +
       (request.action.type === "approve_spec" ? `Complete contract to review:\n${JSON.stringify(contract?.draft)}\n` : "") +
       (proposal ? `Complete improvement proposal:\n${JSON.stringify(proposal)}\n` : "") +
       (host ? "HOST EXECUTION: not a sandbox. This may write project files, install dependencies, or run generated code on this host. Use a disposable environment for untrusted input.\n" : "") +
+      (request.action.type === "build" && state.session.run ? "CONTINUATION: this authorizes a NEW bounded run on the SAME project using the approved contract. Previous findings inform the worker; prior evidence remains historical. This is not a silent extension of the previous run's limits.\n" : "") +
+      (request.action.type === "correct_documentation" ? "DOCUMENTATION CORRECTION: writes only the exact existing documentation files above, for at most two minutes. No commands, dependency changes, spec changes, rebuild or fresh review pass is authorized. Original evidence and adoption decisions stay unchanged.\n" : "") +
+      (request.action.type === "verify_readiness" ? "HTTP CHECK: one bounded loopback request, no redirects. A matching response is point-in-time factory evidence, not human acceptance.\n" : "") +
       (request.action.type === "assess" ? "ATTESTATION: approve only if these commands and observations reflect your actual execution. This does not run the commands.\n" : "") +
       (request.action.type === "acknowledge_project_stopped" ? "This only records your attestation. Stop the interrupted process yourself before confirming.\n" : "") +
       (stale ? "EXPIRED: the source state changed. Approval is unavailable. Reject this request or return to chat to re-propose.\n" : "") +
-      "Approve authorizes only this exact action. Ask, pause, or dismiss to leave it pending without execution.",
+      "Authorization: select Approve AND explicitly check the authorization box to authorize only this exact action. The default is Pause with authorization unchecked. Ask, pause, or dismiss leaves it pending without execution.",
       [...(stale ? [] : [{ id: "approve", label: "I approve this exact action and the displayed bounds" }]),
         { id: "reject", label: "Reject this request; do not execute it" },
         { id: "ask", label: "Ask a question first; do not execute it" },
-        { id: "pause", label: "Pause without deciding or executing" }], signal);
+        { id: "pause", label: "Pause without deciding or executing" }], signal, !stale);
     if (choice === "ask" || choice === "pause") return {
       outcome: choice, requestId, workflow: workflowStatus(state.session),
       instruction: choice === "ask" ? "Return to conversation and invite the human's question. Do not execute or re-open a form until requested." : "Stop here. Nothing was approved; any existing work continues.",
@@ -101,7 +107,8 @@ export function registerWorkflow(server: McpServer, options: {
     }
     const flow = workflowStatus(state.session);
     const choice = mode === "ask" ? "ask" : await choose(
-      `${state.session.title} · ${flow.stageName}\nEngine: ${flow.engine}; application: ${flow.application}; human assessment: ${flow.humanAssessment}\n${flow.next}`,
+      `Current state: ${state.session.title} · ${flow.stageName}\nEngine: ${flow.engine}; application: ${flow.application}; human assessment: ${flow.humanAssessment}\n` +
+      `Suggested next step (not preselected): ${flow.next}\nCurrent selection: Pause. Select a step to discuss or inspect; this menu never authorizes an action.`,
       mode === "cancel" ? flow.choices.filter((item) => ["cancel_build", "cancel_operation", "stop_project", "ask", "pause"].includes(item.id)) : flow.choices,
       extra.signal);
     if (["ask", "pause", "discuss", "draft", "improvement"].includes(choice)) return result({
@@ -113,7 +120,7 @@ export function registerWorkflow(server: McpServer, options: {
     });
     if (choice === "cancel_operation") {
       const decision = await choose(`Stop factory operation ${state.session.operation} in session ${state.session.title}? Saved history is retained. Cancellation is a request until the worker stops.`,
-        [{ id: "approve", label: "Request cancellation of this operation" }, { id: "pause", label: "Leave it running" }], extra.signal);
+        [{ id: "approve", label: "Request cancellation of this operation" }, { id: "pause", label: "Leave it running" }], extra.signal, true);
       if (decision === "approve") await options.post("/cancel-operation", { expectedVersion: state.version, operation: state.session.operation }, extra.signal);
       return result({ outcome: decision === "approve" ? "cancellation_requested" : "pause",
         workflow: workflowStatus((await options.read()).session) });
@@ -142,6 +149,13 @@ export function registerWorkflow(server: McpServer, options: {
         properties.commands = { type: "string", title: "Commands actually executed or observed", minLength: 1, maxLength: 12000 };
         properties.observations = { type: "string", title: "Actual observed results and limitations", minLength: 1, maxLength: 12000 };
         properties.outcome = { type: "string", title: "Human assessment", enum: ["changes_requested", "accepted"] };
+      } else if (choice === "correct_documentation") {
+        properties.objective = { type: "string", title: "Exact documentation correction", minLength: 1, maxLength: 12000 };
+        properties.files = { type: "string", title: "Existing README or docs paths, one per line or comma-separated (no agent instructions)", minLength: 1, maxLength: 2400 };
+      } else if (choice === "verify_readiness") {
+        properties.url = { type: "string", title: "Exact loopback HTTP(S) URL (no credentials, query or fragment)", minLength: 1, maxLength: 2048 };
+        properties.expectedStatus = { type: "integer", title: "Agreed HTTP status", minimum: 100, maximum: 599, default: 200 };
+        properties.expectedBody = { type: "string", title: "Optional expected response text (blank: status only)", maxLength: 2000 };
       } else if (choice === "adopt_improvement") {
         const proposals = state.session.improvements.filter((item) => item.status === "proposed" && item.cycle === state.session.cycles.at(-1)?.number);
         properties.proposalId = { type: "string", title: "Proposal to review", enum: proposals.map((item) => item.id), enumNames: proposals.map((item) => item.title) };
@@ -150,10 +164,12 @@ export function registerWorkflow(server: McpServer, options: {
         properties[field] = { type: "string", title: choice === "remediate" ? "Exact repair scope" : choice === "reopen_spec" ? "Reason to reopen the contract" : "Next cycle objective", minLength: 1, maxLength: 12000 };
       }
       const content = await form(`Provide ${choice.replaceAll("_", " ")} details. This is not execution consent; you will review the exact action next.`, {
-        type: "object", properties, required: Object.keys(properties),
+        type: "object", properties, required: Object.keys(properties).filter((key) => key !== "expectedBody"),
       }, extra.signal);
       if (!content) return result({ outcome: "pause", instruction: "No action was proposed or executed. Return to chat." });
       const { bridgeIntentSchema } = await import("../shared/bridge.js");
+      if (choice === "correct_documentation" && typeof content.files === "string") content.files = content.files.split(/[,\r\n]+/).map((file) => file.trim()).filter(Boolean);
+      if (choice === "verify_readiness" && content.expectedBody === "") delete content.expectedBody;
       action = bridgeIntentSchema.parse({ ...content, type: choice });
     }
     return result(await propose(state, action, extra.signal));

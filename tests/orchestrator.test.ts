@@ -33,6 +33,7 @@ class FakeDriver implements AgentDriver {
   noManifest = false;
   reviewOverride?: Review;
   onImplementation?: (request: AgentRequest<unknown>) => Promise<void>;
+  onReview?: (request: AgentRequest<unknown>) => Promise<void>;
 
   async execute<T>(request: AgentRequest<T>): Promise<T> {
     this.calls.push(request as AgentRequest<unknown>);
@@ -54,6 +55,7 @@ class FakeDriver implements AgentDriver {
       return request.schema.parse({ summary: "Wrote the service", runInstructions: "npm run build" });
     }
     assert.deepEqual(request.tools.map((tool) => tool.name).sort(), ["project_list", "project_read"]);
+    await this.onReview?.(request as AgentRequest<unknown>);
     if (request.role === this.failReviewer) throw new Error("Reviewer unavailable");
     const fixed = this.calls.some((call) => call.role === "remediation");
     const report: Review = {
@@ -108,6 +110,36 @@ test("approved design builds a separate project and completes only after all rev
   assert.deepEqual(Object.keys(run.reviews[0].reports).sort(), [...reviewers].sort());
   assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /explicitly edited/);
   assert.equal(store.get(run.id).executionConsent, true);
+});
+test("post-validation reviewers see generated lockfiles and evidence binds to the final artifact revision", async (t) => {
+  const f = await fixture(t, async (root, task) => {
+    if (task === "install") await writeFile(path.join(root, "package-lock.json"), '{"lockfileVersion":3}');
+  });
+  f.driver.onImplementation = async (request) => {
+    await request.tools.find((tool) => tool.name === "project_write")!.handler!({
+      path: "README.md", content: "No lockfile exists.\n",
+    }, { sessionId: "test", toolCallId: "write", toolName: "project_write", arguments: {} });
+  };
+  f.driver.onReview = async (request) => {
+    assert.deepEqual(f.commands, ["install", "test", "build"]);
+    const read = request.tools.find((tool) => tool.name === "project_read")!;
+    const context = { sessionId: "test", toolCallId: "read", toolName: "project_read", arguments: {} };
+    assert.match(String(await read.handler!({ path: "README.md" }, context)), /No lockfile/);
+    assert.match(String(await read.handler!({ path: "package-lock.json" }, context)), /lockfileVersion/);
+  };
+  f.driver.reviewOverride = { summary: "Final README contradicts the installed artifact.", findings: [{
+    severity: "medium", title: "Incorrect lockfile documentation", file: "README.md", line: 1,
+    evidence: "README claims no lockfile, but validation created package-lock.json.", recommendation: "Reconcile the README with the final lockfile.",
+  }] };
+  const run = f.manager.create({ ...input, maxRounds: 0 });
+  await f.manager.wait(run.id);
+  f.manager.approve(run.id, approval);
+  await f.manager.wait(run.id);
+  assert.equal(run.status, "blocked");
+  const revision = await projectRevision(run.projectPath);
+  assert.equal(run.reviews[0].projectRevision, revision);
+  assert.equal(run.reviews[0].observer, "agent");
+  assert.ok(run.checks.every((check) => check.projectRevision === revision && check.observer === "factory"));
 });
 
 test("project numbering starts at one and continues across handoff imports and restarts", async (t) => {

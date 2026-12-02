@@ -13,7 +13,9 @@ import { SessionStore } from "./session-store.js";
 import type { Orchestrator } from "./orchestrator.js";
 import { FactoryGuidance } from "./factory-guidance.js";
 import { ProjectRunner } from "./project-runner.js";
-import { projectRevision } from "./project-history.js";
+import { projectRevision, projectSource, snapshotProject } from "./project-history.js";
+import { correctDocumentation } from "./documentation-correction.js";
+import { probeHttp } from "./runtime-evidence.js";
 import { Workspace } from "./workspace.js";
 import { wingmanInstructions } from "../wingman/prompt.js";
 import { workflowProtocol } from "../shared/workflow.js";
@@ -22,14 +24,14 @@ import {
 } from "../shared/bridge.js";
 
 const now = () => new Date().toISOString();
-const running = (session: FactorySession) => ["starting", "running", "interrupted"].includes(session.application.status);
+const running = (session: FactorySession) => ["starting", "running", "interrupted", "stopping", "stop_unconfirmed"].includes(session.application.status);
 function runEvidence(run?: Run) {
   if (!run) return null;
   return {
     id: run.id, status: run.status, stopReason: run.stopReason, error: run.error,
     checks: run.checks.slice(-6).map((check) => ({ ...check, output: check.output.slice(-3000) })),
     reviews: run.reviews.slice(-1).map((round) => ({
-      round: round.round,
+      round: round.round, projectRevision: round.projectRevision, observer: round.observer, at: round.at,
       reports: Object.fromEntries(Object.entries(round.reports).map(([role, report]) => [role, {
         summary: report?.summary.slice(0, 1500),
         findings: report?.findings.slice(0, 15).map((finding) => ({
@@ -44,6 +46,7 @@ function runEvidence(run?: Run) {
 
 export class Sessions {
   private operations = new Map<string, AbortController>();
+  private correctionJobs = new Map<string, Promise<void>>();
   private runner: ProjectRunner;
   constructor(
     readonly store: SessionStore, private manager: Orchestrator,
@@ -92,6 +95,7 @@ export class Sessions {
       cycle: this.cycle(session), revision: view.revisions.at(-1), improvements: view.improvements,
       run: view.run && { id: view.run.id, status: view.run.status, round: view.run.round },
       application: { status: view.application.status, startedAt: view.application.startedAt },
+      corrections: view.corrections, runtimeEvidence: view.runtimeEvidence,
       projectRevision: view.projectRevision, projectRevisionError: view.projectRevisionError,
       guidance: view.guidance,
     })).digest("hex");
@@ -202,9 +206,16 @@ export class Sessions {
         break;
       case "build":
         if (!latest?.approvedAt || this.cycle(session).specificationRevision !== latest.number || this.cycle(session).assessment) throw new Error("Approve the current specification before requesting buildout.");
+        if (run?.status === "awaiting_remediation") throw new Error("Use a scoped remediation pass within this run's remaining limits, not a new buildout.");
         break;
       case "remediate":
         if (run?.status !== "awaiting_remediation") throw new Error("Remediation requires a paused review.");
+        if (!latest?.approvedAt || this.cycle(session).specificationRevision !== latest.number || this.cycle(session).assessment) throw new Error("Remediation requires the current approved contract and no recorded assessment. Begin a new cycle after assessment.");
+        if (run.round >= run.maxRounds) throw new Error("Remediation limit reached. Authorize a separate bounded buildout instead.");
+        break;
+      case "correct_documentation":
+        if (run?.status !== "completed" || !session.projectPath) throw new Error("A documentation correction requires a completed run.");
+        this.requireNoApplication(session);
         break;
       case "reopen_spec":
         if (!latest?.approvedAt || this.cycle(session).assessment) throw new Error("An approved contract in the current cycle is required.");
@@ -214,6 +225,9 @@ export class Sessions {
         break;
       case "start_project": case "assess":
         if (stage !== "run_assess") throw new Error("This action belongs to Run & Assess.");
+        break;
+      case "verify_readiness":
+        if (session.application.status !== "running" || !session.application.projectRevision) throw new Error("Start a revision-bound managed application before checking readiness.");
         break;
       case "adopt_improvement":
         this.requireAssessment(session);
@@ -226,7 +240,7 @@ export class Sessions {
         if (!run) throw new Error("No buildout exists.");
         break;
       case "acknowledge_project_stopped":
-        if (session.application.status !== "interrupted") throw new Error("Only an interrupted application needs external-stop confirmation.");
+        if (!["interrupted", "stop_unconfirmed"].includes(session.application.status)) throw new Error("Only an interrupted or unconfirmed application needs external-stop confirmation.");
         break;
       case "stop_project": break;
     }
@@ -260,7 +274,7 @@ export class Sessions {
       throw error;
     } finally {
       request.resolvedAt = now();
-      delete session.operation;
+      if (!this.operations.has(id)) delete session.operation;
       this.store.save(session);
     }
     return this.view(id);
@@ -268,7 +282,7 @@ export class Sessions {
   private bridgeAction(request: BridgeRequest): SessionAction {
     switch (request.action.type) {
       case "build": return { ...request.action, executionConsent: true, expectedRevision: request.projectRevision };
-      case "remediate": case "start_project":
+      case "remediate": case "start_project": case "correct_documentation":
         if (!request.projectRevision) throw new Error("No inspected project revision is bound to this request.");
         return { ...request.action, executionConsent: true, expectedRevision: request.projectRevision };
       default: return request.action;
@@ -372,7 +386,7 @@ export class Sessions {
       session.error = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
-      delete session.operation;
+      if (!this.operations.has(id)) delete session.operation;
       this.store.save(session);
     }
     return this.view(id);
@@ -432,12 +446,12 @@ Do not approve the spec, implement code, or propose factory instruction changes.
         return;
       }
       case "build": {
+        this.validateBridgeIntent(session, action);
         this.requireNoApplication(session);
         if (this.operations.size) throw new Error("Another factory phase is running.");
         if (cycle.assessment) throw new Error("Begin a new cycle before another buildout.");
         const revision = session.revisions.at(-1);
         if (!revision?.approvedAt || cycle.specificationRevision !== revision.number) throw new Error("Approve the latest specification first.");
-        if (this.run(session)?.status === "awaiting_remediation") throw new Error("Choose remediation or explicitly move to Run & Assess first.");
         const pkg = validateSpecPackage({ ...revision.draft, format: "devr-spec", approval: "human", approvedAt: revision.approvedAt });
         const priorRunId = session.cycles.flatMap((item) => item.runIds).at(-1);
         const run = await this.manager.startSessionBuild(pkg, {
@@ -451,6 +465,7 @@ Do not approve the spec, implement code, or propose factory instruction changes.
         return;
       }
       case "remediate": {
+        this.validateBridgeIntent(session, action);
         this.requireNoApplication(session);
         if (this.operations.size) throw new Error("Another factory phase is running.");
         const run = this.run(session);
@@ -458,6 +473,43 @@ Do not approve the spec, implement code, or propose factory instruction changes.
         await this.manager.resumeSessionBuild(run.id, action);
         session.stage = "buildout";
         this.message(session, "human", `Authorized remediation: ${action.notes}`);
+        return;
+      }
+      case "correct_documentation": {
+        this.validateBridgeIntent(session, action);
+        if (this.manager.busy || this.operations.size) throw new Error("Another factory phase is running.");
+        const controller = new AbortController();
+        this.operations.set(session.id, controller);
+        session.operation = "documentation-correction";
+        let launched = false;
+        try {
+          const revision = await this.revisionMatches(session, action.expectedRevision);
+          const source = await projectSource(session.projectPath!);
+          if (action.files.some((file) => !source.has(file))) throw new Error("Choose existing documentation paths with their exact project spelling.");
+          const history = path.join(this.store.directory, "..", "history", session.id, "corrections", randomUUID());
+          const before = await snapshotProject(session.projectPath!, history, "Before authorized documentation correction", 1, revision);
+          controller.signal.throwIfAborted();
+          const correction = { id: randomUUID(), runId: this.run(session)!.id, at: now(), objective: action.objective,
+            files: action.files, beforeRevision: revision, status: "running" as const, snapshots: [before] };
+          (session.corrections ??= []).push(correction);
+          this.message(session, "human", `Authorized documentation-only correction: ${action.objective}. Files: ${action.files.join(", ")}. Maximum two minutes; no commands or fresh build/review claims.`);
+          this.store.save(session);
+          const timer = setTimeout(() => controller.abort(new Error("Documentation correction exceeded its two-minute limit.")), 120000);
+          const job = correctDocumentation({ correction, root: session.projectPath!, history, model: session.model,
+            approvedContract: this.run(session)!.specification ?? this.run(session)!.approvedDesign,
+            driver: this.driver, signal: controller.signal, save: () => this.store.save(session) })
+            .finally(() => {
+              clearTimeout(timer);
+              this.operations.delete(session.id);
+              this.correctionJobs.delete(session.id);
+              delete session.operation;
+              this.store.save(session);
+            });
+          this.correctionJobs.set(session.id, job);
+          launched = true;
+        } finally {
+          if (!launched) { this.operations.delete(session.id); delete session.operation; }
+        }
         return;
       }
       case "reopen_spec": {
@@ -479,14 +531,29 @@ Do not approve the spec, implement code, or propose factory instruction changes.
       }
       case "start_project":
         if (session.stage !== "run_assess") throw new Error("Launch the project from Run & Assess.");
+        this.requireNoApplication(session);
         await this.revisionMatches(session, action.expectedRevision);
-        await this.runner.start(session);
+        await this.runner.start(session, action.expectedRevision);
         return;
+      case "verify_readiness": {
+        this.validateBridgeIntent(session, action);
+        const revision = await this.revisionMatches(session, session.application.projectRevision);
+        const { type: _type, ...criteria } = action;
+        const startedAt = session.application.startedAt;
+        const result = await probeHttp(criteria);
+        if (await projectRevision(session.projectPath!) !== revision || session.application.status !== "running" || session.application.startedAt !== startedAt) {
+          result.outcome = "failed";
+          result.details = "Source or application changed during the HTTP check. No current readiness is established.";
+        }
+        (session.runtimeEvidence ??= []).push({ ...criteria, ...result, id: randomUUID(), at: now(),
+          observer: "factory", kind: "readiness", projectRevision: revision, startedAt });
+        return;
+      }
       case "stop_project":
         await this.runner.stop(session);
         return;
       case "acknowledge_project_stopped":
-        if (session.application.status !== "interrupted") throw new Error("Only an interrupted application needs external-stop confirmation.");
+        if (!["interrupted", "stop_unconfirmed"].includes(session.application.status)) throw new Error("Only an interrupted or unconfirmed application needs external-stop confirmation.");
         session.application.status = "stopped";
         session.application.output += "\nHuman confirmed that the previous application was stopped externally.\n";
         this.message(session, "human", "Confirmed the pre-restart project application was stopped externally.");
@@ -593,6 +660,7 @@ Recent discussion: ${JSON.stringify(view.messages.slice(-8))}
   }
   async close() {
     for (const controller of this.operations.values()) controller.abort(new Error("Factory shutting down"));
+    await Promise.allSettled(this.correctionJobs.values());
     await this.runner.close(this.store.list());
   }
 }

@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { installProfile, profileBlock } from "../scripts/install-devr.js";
 import { factoryWidget, removeWidget } from "../scripts/install-wave.js";
 import { factoryRoot } from "../scripts/wave.js";
+import { workflowProtocol } from "../shared/workflow.js";
 
 async function temporary(t: TestContext) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "devr-command-"));
@@ -67,7 +68,7 @@ for (const shell of process.platform === "win32" ? ["powershell.exe", "pwsh.exe"
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify(request.url === "/api/health"
-        ? { ok: true, factoryRoot, workflowProtocol: 1 }
+        ? { ok: true, factoryRoot, workflowProtocol }
         : [{ id: randomUUID(), title: "Command launch fixture", stage: "consultation", updatedAt: "2026-01-01", cycles: [{ number: 1 }] }]));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -24,9 +24,9 @@ export const reviewSchema = z.object({
   findings: z.array(findingSchema).max(40),
 });
 export type Review = z.infer<typeof reviewSchema>;
-export type ReviewRound = { round: number; reports: Partial<Record<Reviewer, Review>> };
+export type ReviewRound = { round: number; reports: Partial<Record<Reviewer, Review>>; projectRevision?: string; observer?: "agent"; at?: string };
 export type Status = "architecting" | "awaiting_approval" | "awaiting_remediation" | "implementing" | "reviewing" | "remediating" | "completed" | "blocked" | "failed" | "cancelled" | "interrupted";
-export type Check = { command: string; exitCode: number; output: string; round: number; at: string };
+export type Check = { command: string; exitCode: number; output: string; round: number; at: string; projectRevision?: string; observer?: "factory" };
 export type RunEvent = { at: string; agent: string; message: string };
 export type Run = {
   id: string;
@@ -44,6 +44,7 @@ export type Run = {
   approvedAt?: string;
   executionConsent?: boolean;
   execution?: { mode: "manual" | "yolo"; maxMinutes: number; objective: string };
+  continuationOf?: string;
   runInstructions?: string;
   snapshots?: { id: string; at: string; label: string; revision: string; directory: string }[];
   stopReason?: string;

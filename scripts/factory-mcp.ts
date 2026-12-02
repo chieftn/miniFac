@@ -10,6 +10,7 @@ import { wingmanInstructions } from "../wingman/prompt.js";
 import { localBase } from "./wave.js";
 import { registerWorkflow } from "./factory-workflow.js";
 import { workflowProtocol, workflowStatus } from "../shared/workflow.js";
+import { evidenceBinding } from "../shared/process-evidence.js";
 
 export const bridgeInstructions = `You are the human's conversational interface to a live devr factory session.
 Use factory_session at the start of work, after approvals, and before a mutation. It returns the stage, current version, evidence, and pending decisions.
@@ -29,7 +30,11 @@ For specification approval, buildout, remediation, reopening contracts, Run & As
 Use factory_workflow cancel to offer cancellation of active factory work or stopping its managed application. Cancelling a prompt alone does neither.
 Never use shell/HTTP/file tools to bypass the factory's decision controls. Do not edit session JSON, silently overwrite approved contracts, or mutate the project during factory buildout.
 Read review evidence and discuss findings here. The factory engine owns isolated implementation/review turns; terminal conversation owns collaboration.
+Leaving workbench review for Run & Assess does not close the repair path. Before human assessment, use remediate for a paused run with remaining repair rounds. For completed, blocked, failed, cancelled or interrupted runs, use build to authorize a NEW bounded continuation on the same project and approved contract; collect fresh objective, repair and time limits. Prior findings carry forward as historical context, not fresh passes. Stop the application first. After a recorded assessment, use the existing next-cycle process instead. Reopen the contract only when requirements need changing.
 Human Run & Assess is distinct from checks passing. Never fabricate a human observation or imply a process is healthy merely because it started.
+For completed-run documentation fixes, propose correct_documentation with the exact existing README/docs files and objective, then obtain native confirmation. Do not reopen the spec, bypass repair bounds, edit instructions, or claim historical reviews became fresh passes.
+For readiness, agree an explicit loopback HTTP(S) URL, expected status and optional body text with the human, then propose verify_readiness. Never guess a port or substitute startup for responsiveness. Report the actual observed check, mismatch, failure, or unconfirmed shutdown.
+Evidence provenance matters: factory command/runtime observations, agent reviews, human acceptance and documentation-only verification are distinct. Compare evidence revisions with current source; legacy evidence without a revision is unbound, never a fresh pass.
 Kaizen requires a recorded human assessment, then discussion, then an explicitly requested improvement draft. Publishing a proposal does not adopt it.
 Guidance applies only after human adoption. Distinguish project-specific lessons from reusable factory rules.`;
 
@@ -80,10 +85,16 @@ export function createFactoryMcp(baseUrl: string, sessionId: string) {
       projectRevision: session.projectRevision, projectRevisionError: session.projectRevisionError,
       build: session.run && {
         id: session.run.id, status: session.run.status, stopReason: session.run.stopReason,
-        execution: session.run.execution, checks: session.run.checks.slice(-6), reviews: session.run.reviews.slice(-1),
+        execution: session.run.execution,
+        checks: session.run.checks.slice(-6).map((check) => ({ ...check, binding: evidenceBinding(check.projectRevision, session.projectRevision) })),
+        reviews: session.run.reviews.slice(-1).map((round) => ({ ...round, binding: evidenceBinding(round.projectRevision, session.projectRevision) })),
         runInstructions: session.run.runInstructions,
       },
       application: session.application, improvements: session.improvements, guidance: session.guidance,
+      corrections: session.corrections, runtimeEvidence: session.runtimeEvidence?.map((item) => ({
+        ...item, binding: evidenceBinding(item.projectRevision, session.projectRevision),
+        applicationBinding: item.startedAt === session.application.startedAt ? "latest application launch" : "historical application launch",
+      })),
       recentDiscussion: session.messages.slice(-12), requests: session.copilot?.requests,
       note: "Evidence excerpts show only the latest review round and six checks. Use factory_run_evidence for the full selected cycle's reports.",
     });
@@ -132,7 +143,9 @@ export function createFactoryMcp(baseUrl: string, sessionId: string) {
     const response = await fetch(`${base}/api/runs/${id}`, { signal: AbortSignal.timeout(15000), redirect: "error" });
     if (!response.ok) throw new Error(`Evidence request failed: ${response.status}`);
     const run = await response.json();
-    return result({ id: run.id, status: run.status, specification: run.specification, checks: run.checks, reviews: run.reviews,
+    return result({ id: run.id, status: run.status, specification: run.specification,
+      checks: run.checks.map((check: { projectRevision?: string }) => ({ ...check, binding: evidenceBinding(check.projectRevision, state.session.projectRevision) })),
+      reviews: run.reviews.map((round: { projectRevision?: string }) => ({ ...round, binding: evidenceBinding(round.projectRevision, state.session.projectRevision) })),
       snapshots: run.snapshots, stopReason: run.stopReason, error: run.error });
   });
   return server;

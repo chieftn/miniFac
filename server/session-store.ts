@@ -16,7 +16,15 @@ export class SessionStore {
         if (session.stage === "generation") session.stage = session.revisions.length ? "architecture_review" : "consultation";
         interrupted = true;
       }
-      if (["starting", "running"].includes(session.application.status)) {
+      for (const correction of session.corrections ?? []) {
+        if (correction.status === "running") {
+          correction.status = "interrupted";
+          correction.error = "Factory restarted during this correction. Inspect current source; partial changes may remain and no successful verification is claimed.";
+          correction.finishedAt = new Date().toISOString();
+          interrupted = true;
+        }
+      }
+      if (["starting", "running", "stopping", "stop_unconfirmed"].includes(session.application.status)) {
         session.application.status = "interrupted";
         session.application.output += "\nFactory restarted. The previous application process is not managed by this instance; check its terminal before restarting.";
         interrupted = true;

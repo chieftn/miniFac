@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { sessionStages, stageNames, type SessionStage, type SessionView } from "../shared/sessions";
 import { activeStatuses, type Run } from "../shared/types";
 import { workflowStatus } from "../shared/workflow";
+import { evidenceBinding } from "../shared/process-evidence";
 import "./session.css";
 
 async function api<T>(url: string): Promise<T> {
@@ -92,14 +93,14 @@ function SessionPanel({ id }: { id: string }) {
         <p>Engine: {readable(flow.engine)}. Engine completion is not human acceptance.</p>
         {run?.execution && <pre>{JSON.stringify(run.execution, null, 2)}</pre>}
         {run?.stopReason && <p className="session-notice">{run.stopReason}</p>}
-        <RunEvidence run={run} />
+        <RunEvidence run={run} currentRevision={view.projectRevision} />
       </>}
       {tab === "run_assess" && <>
         <p>Application: <strong>{view.application.status}</strong>{view.application.exitCode !== undefined && ` · exit ${view.application.exitCode}`}. A process running is not proof of responsiveness.</p>
         {view.application.status === "interrupted" && <p className="session-warning">Application state is unknown after restart. Stop it externally and confirm that fact through Copilot; acknowledgement does not terminate a process.</p>}
         {run?.runInstructions && <pre>{run.runInstructions}</pre>}
         <pre className="session-log" aria-label="Application output">{view.application.output || "No application output recorded."}</pre>
-        {cycle?.assessment ? <><h3>Human assessment: {readable(cycle.assessment.outcome)}</h3><pre>{cycle.assessment.commands}</pre><p>{cycle.assessment.observations}</p><small>Revision {cycle.assessment.projectRevision}</small></> : <p>No human assessment recorded. Submit actual commands and observations through Copilot.</p>}
+        {cycle?.assessment ? <><h3>Human assessment: {readable(cycle.assessment.outcome)}</h3><pre>{cycle.assessment.commands}</pre><p>{cycle.assessment.observations}</p><small>Human attestation · {evidenceBinding(cycle.assessment.projectRevision, view.projectRevision)} · revision {cycle.assessment.projectRevision}</small></> : <p>No human assessment recorded. Submit actual commands and observations through Copilot.</p>}
       </>}
       {tab === "kaizen" && <><p>Discuss evidence in Copilot before requesting an improvement draft. Proposals are not adopted guidance.</p>
         {view.improvements.map((item) => <article key={item.id} className="session-inset"><h3>{item.title}</h3><span>{item.target} · {item.status} · cycle {item.cycle}</span><h4>Evidence</h4><p>{item.evidence}</p><h4>Lesson</h4><p>{item.lesson}</p><h4>Guidance</h4><pre>{item.guidance}</pre></article>)}
@@ -116,7 +117,24 @@ function SessionPanel({ id }: { id: string }) {
     <section className="session-card"><h2>Project & evidence</h2><p className="session-path">{view.projectPath || "No project created yet."}</p>
       {view.projectRevision && <p className="session-path">Current project revision: {view.projectRevision}</p>}
       {view.projectPath && <SourceBrowser endpoint={`/api/sessions/${encodeURIComponent(id)}`} revision={view.projectRevision} status={run?.status} />}
-      <details><summary>Specialist findings & executed checks</summary><RunEvidence run={run} /></details>
+      <details><summary>Specialist findings & executed checks</summary><RunEvidence run={run} currentRevision={view.projectRevision} /></details>
+      <details><summary>Documentation corrections ({view.corrections?.length ?? 0})</summary>
+        <p>Separate from the original build and human acceptance. A documentation correction does not rerun or replace historical checks or reviews.</p>
+        {view.corrections?.map((item) => <article className="session-inset" key={item.id}><h3>{item.status} · {item.objective}</h3>
+          <p>Authorized files: {item.files.join(", ")}</p><p className="session-path">Before: {item.beforeRevision}<br />After: {item.afterRevision ?? "not captured"}</p>
+          {item.summary && <p>Agent-reported summary: {item.summary}</p>}
+          {item.verification && <><p>Factory verification: {item.verification.details}</p><p>{evidenceBinding(item.verification.projectRevision, view.projectRevision)}</p><p>Changed: {item.verification.changedFiles.join(", ")}</p></>}
+          {item.error && <p role="alert">{item.error}</p>}
+          <details><summary>Correction source snapshots</summary>{item.snapshots.map((snapshot) => <p className="session-path" key={snapshot.id}>{snapshot.label}<br />{snapshot.revision}<br />{snapshot.directory}</p>)}</details>
+        </article>)}
+      </details>
+      <details><summary>Factory-observed runtime evidence ({view.runtimeEvidence?.length ?? 0})</summary>
+        <p>Point-in-time HTTP and shutdown observations, not continuous health monitoring or human acceptance.</p>
+        {view.runtimeEvidence?.map((item) => <article className="session-inset" key={item.id}><h3>{item.kind} · {item.outcome}</h3><p>{item.details}</p>
+          <small>{time(item.at)} · factory observed · {evidenceBinding(item.projectRevision, view.projectRevision)} · {item.kind === "readiness" && view.application.status === "running" && item.startedAt === view.application.startedAt ? "latest application launch" : "historical runtime observation"}</small>
+          <pre>{JSON.stringify(item, null, 2)}</pre>
+        </article>)}
+      </details>
       <details open={active}><summary>Engine activity · {run?.events.length ?? 0} recorded events</summary><div className="session-log" aria-label="Engine activity">{run?.events.length ? [...run.events].reverse().map((event, index) => <article key={`${event.at}-${index}`}><small>{time(event.at)} · {event.agent}</small><pre>{event.message}</pre></article>) : <p>No engine activity yet.</p>}</div></details>
     </section>
     <details className="session-card"><summary>Session history · {view.messages.length} recorded messages</summary>
@@ -150,14 +168,14 @@ function HistoricalRun({ id }: { id: string }) {
   </details>;
 }
 
-function RunEvidence({ run }: { run?: Run }) {
+function RunEvidence({ run, currentRevision }: { run?: Run; currentRevision?: string }) {
   return <div className="session-evidence">
     <h3>Specialist findings</h3>
     {!run?.reviews.length && <p>No specialist reports recorded.</p>}
-    {run?.reviews.map((round) => <section key={round.round}><h4>Review round {round.round + 1}</h4>{Object.entries(round.reports).map(([role, report]) => report && <article className="session-inset" key={role}><h3>{role} · {report.findings.length} findings</h3><p>{report.summary}</p>{report.findings.map((item, index) => <div className="session-finding" key={index}><strong>{item.severity.toUpperCase()} · {item.title}</strong><code>{item.file}:{item.line}</code><p>{item.evidence}</p><p>Recommendation: {item.recommendation}</p></div>)}</article>)}</section>)}
+    {run?.reviews.map((round) => <section key={round.round}><h4>Review round {round.round + 1}</h4><p>{round.observer === "agent" ? "Agent review" : "Observer unknown (legacy evidence)"} · {evidenceBinding(round.projectRevision, currentRevision)}</p>{round.projectRevision && <p className="session-path">{round.projectRevision}{round.at && ` · ${time(round.at)}`}</p>}{Object.entries(round.reports).map(([role, report]) => report && <article className="session-inset" key={role}><h3>{role} · {report.findings.length} findings</h3><p>{report.summary}</p>{report.findings.map((item, index) => <div className="session-finding" key={index}><strong>{item.severity.toUpperCase()} · {item.title}</strong><code>{item.file}:{item.line}</code><p>{item.evidence}</p><p>Recommendation: {item.recommendation}</p></div>)}</article>)}</section>)}
     <h3>Executed checks</h3><p>Recorded command exit codes, not agent claims. Passing checks alone do not establish acceptance.</p>
     {!run?.checks.length && <p>No executed checks recorded.</p>}
-    {run?.checks.map((check, index) => <details key={`${check.at}-${index}`}><summary><strong className={check.exitCode === 0 ? "session-pass" : "session-fail"}>{check.exitCode === 0 ? "PASS" : "FAIL"}</strong> · {check.command} · exit {check.exitCode} · round {check.round + 1}</summary><pre>{check.output || "(no output)"}</pre></details>)}
+    {run?.checks.map((check, index) => <details key={`${check.at}-${index}`}><summary><strong className={check.exitCode === 0 ? "session-pass" : "session-fail"}>{check.exitCode === 0 ? "PASS" : "FAIL"}</strong> · {check.command} · exit {check.exitCode} · round {check.round + 1} · {evidenceBinding(check.projectRevision, currentRevision)}</summary><p>{check.observer === "factory" ? "Factory-observed command" : "Observer unknown (legacy evidence)"} · {time(check.at)}</p>{check.projectRevision && <p className="session-path">{check.projectRevision}</p>}<pre>{check.output || "(no output)"}</pre></details>)}
   </div>;
 }
 

@@ -38,6 +38,8 @@ Say **“What's next?”** for a stage-specific prompt, **“Ask”** to return 
 
 `factory_workflow` offers only the current stage's choices. Build scope, execution mode, repair bounds, actual assessment evidence, and next-cycle objectives are collected in native MCP forms. `factory_confirm_action` displays the exact saved action, source-state binding, project revision, run, and applicable host-execution or human-attestation warning. Approval is obtained from the client's elicitation response, never from a model-supplied `approved` argument.
 
+Prompts explicitly separate **current state**, **suggested next step**, **selected action** and **authorization**. “Discuss” selects a conversation, not a recommendation or approval. Every menu defaults to **Pause**. An action executes only after choosing **Approve** and checking the initially unchecked authorization box; accepting a default or choosing Approve alone grants no permission.
+
 **Ask**, **Pause**, declined/cancelled forms, and an interrupted confirmation grant no approval. They do not stop existing workers. Ask returns to conversation rather than reopening the menu immediately. Explicitly confirmed cancellation stops the bound build/review run, or requests abort of the current SDK operation; a late result from an aborted operation cannot publish a draft. Stopping a generated application is a separate choice. No cancellation deletes the session or its saved history.
 
 Old pending requests can be inspected or rejected. A changed state expires approval rather than rebinding the request to new material. Missing native elicitation support fails closed: reconnect with an interactive client; no UI checkbox or ordinary chat response is substituted.
@@ -100,9 +102,25 @@ Manual mode is the default: implementation and four independent reviews run, the
 
 Both modes preserve the contract boundary. Revising an approved spec requires explicitly reopening architecture review, creating an unapproved revision, and approving it. A new spec approval still does not authorize execution.
 
+**Returning to buildout:** entering Run & Assess does not close an unassessed cycle. With the application stopped, a paused review still offers one scoped remediation pass within its remaining repair limits. A completed, blocked, failed, cancelled or interrupted run offers **Return to buildout: set new scope and limits on this project** from Workbench review or Run & Assess. Confirm a fresh objective, repair limit and time limit; this creates a separately bounded run on the same project and approved specification, not a silent extension of the stopped run. The worker receives prior findings, recommendations and validation as historical context, then runs fresh validation and reviews. Earlier run evidence and manual edits are preserved. Reopen architecture only to change requirements. After a recorded human assessment, use the existing next-cycle flow instead.
+
 The engine's `completed` means its checks passed and reviewers reported no blocking findings. It is not human acceptance. Exhausted bounds, conflicts and unresolved defects do not become success. No spending cap is promised: account billing is not an enforceable limit in this integration.
 
 YOLO cannot complete the human Run & Assess stage, draft factory changes without the preceding discussion, or adopt its own lessons.
+
+### Process-flow corrections and evidence
+
+After a run completes, select **Scope a documentation-only correction** or ask Copilot to propose `correct_documentation`. Supply the exact objective and up to ten existing project-relative files: a root README (`.md`, `.txt`, `.rst`) or documentation under `docs`. Source, configuration, dependencies, agent/skill instructions, traversal and hidden paths are refused. Stop the application first. Native confirmation binds the objective and file list to the inspected source revision.
+
+This is a separate, at-most-two-minute SDK worker with restricted documentation writes, read-only artifact inspection and no command tools. It does not reopen the specification, reset remediation limits, install, rebuild or rerun specialist reviews. The factory verifies that only authorized documentation changed and preserves before/after source snapshots. Its verification establishes write scope, not semantic correctness or human acceptance; the content summary remains agent-reported. Failed/cancelled corrections retain partial changes and their actual resulting revision when inspectable. Concurrent source changes cause a conflict rather than silent replacement. Interrupted corrections are not resumed or marked successful after restart.
+
+The original run, reviews, checks, human assessments and kaizen adoption records remain unchanged. Documentation corrections have their own append-only history. Existing post-validation reviewers now explicitly reconcile README/startup claims with actual package scripts, generated lockfiles and final artifacts. No additional review phase or automatic guidance adoption is introduced.
+
+For managed applications, choose **Check an explicitly agreed local HTTP response** or propose `verify_readiness`: provide a loopback HTTP(S) URL, expected status and optional expected text. No port or endpoint is guessed. Requests reject credentials, queries, fragments and redirects; each check has a five-second timeout and 64 KB response limit. The factory records actual status/body evidence or failure with its application launch and source revision. Source/application changes during the check invalidate readiness. This is a point-in-time observation, not continuous monitoring or human acceptance.
+
+Stopping waits for observed managed-process exit rather than trusting a stop request. If an HTTP endpoint was agreed for that launch, shutdown also requires observed connection refusal there. Timeouts, failed termination and still-responsive endpoints produce **stop_unconfirmed**, not stopped; unrelated processes are never terminated to force a passing result. Without an agreed endpoint, evidence explicitly says only process exit was checked. External-stop confirmation remains a **human attestation** and never overwrites an unconfirmed factory observation.
+
+Command checks identify the **factory** as observer; specialist reports identify an **agent**; Run & Assess remains **human** evidence. New checks/reviews carry source revisions and timestamps. The companion and MCP distinguish current source, historical source and legacy evidence with unknown revision. A manual or documentation-only fix must not silently convert an old report into a fresh pass. After a later change, even a previous human acceptance remains tied to its original revision.
 
 ## One project, many cycles
 
@@ -110,7 +128,7 @@ The session records immutable-in-intent specification revisions and cycle histor
 
 Before authorizing continuation, inspect the current source revision. Continuation rejects stale revision consent. Source snapshots preserve prior and resulting states outside the generated project. During guarded session agent writes, unexpected source changes cause a conflict rather than silently replacing external edits. These controls are not filesystem isolation; avoid concurrent editing while a buildout is active, and use normal version control for comprehensive project history.
 
-The application must be stopped before further buildout or a new cycle. The managed Run control executes only the project's explicit `start` script; it does not guess arbitrary commands or ports. A spawned process is labeled as a process, not a healthy application: verify readiness through its output, browser or shell yourself. The assessment command log is a **human attestation**, not a claim that the factory independently observed those commands.
+The application must be stopped before further buildout or a new cycle. The managed Run control executes only the project's explicit `start` script; it does not guess arbitrary commands or ports. A spawned process is labeled as a process, not a healthy application: agree a native HTTP check as described above, or exercise it through your browser or shell and report your actual observations. The assessment command log is a **human attestation**, not a claim that the factory independently observed those commands.
 
 On restart, active model operations and applications are marked interrupted rather than complete. The UI cannot safely claim control over an application inherited from a crashed factory; inspect and stop it externally, then explicitly confirm that it is stopped.
 

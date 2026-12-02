@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { specificationSchema } from "./specifications.js";
 import { improvementSchema, type SessionView } from "./sessions.js";
+import { documentationFilesSchema, readinessSchema } from "./process-evidence.js";
 
 const text = z.string().trim().min(1).max(12000);
 export const bridgeIntentSchema = z.discriminatedUnion("type", [
@@ -10,10 +11,12 @@ export const bridgeIntentSchema = z.discriminatedUnion("type", [
     maxRounds: z.number().int().min(0).max(3), maxMinutes: z.number().int().min(1).max(60), objective: text,
   }).strict(),
   z.object({ type: z.literal("remediate"), notes: text }).strict(),
+  z.object({ type: z.literal("correct_documentation"), objective: text, files: documentationFilesSchema }).strict(),
   z.object({ type: z.literal("reopen_spec"), reason: text }).strict(),
   z.object({ type: z.literal("inspect_run") }).strict(),
   z.object({ type: z.literal("start_project") }).strict(),
   z.object({ type: z.literal("stop_project") }).strict(),
+  z.object({ type: z.literal("verify_readiness"), ...readinessSchema.shape }).strict(),
   z.object({ type: z.literal("acknowledge_project_stopped") }).strict(),
   z.object({
     type: z.literal("assess"), observations: text, commands: text,

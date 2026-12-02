@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { SpecDraft } from "./specifications.js";
 import type { Run } from "./types.js";
-import type { BridgeRequest } from "./bridge.js";
-import { documentationFilesSchema, readinessSchema, type DocumentationCorrection, type RuntimeEvidence } from "./process-evidence.js";
+import type { BridgeIntent, BridgeRequest } from "./bridge.js";
+import type { DocumentationCorrection, RuntimeEvidence } from "./process-evidence.js";
 
 export const sessionStages = [
   "consultation", "generation", "architecture_review", "buildout",
@@ -19,36 +19,10 @@ export const createSessionSchema = z.object({
   notes: z.string().trim().max(20000).default(""),
   model: z.string().trim().max(100).default(""),
 });
-export const sessionActionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("intake"), notes: z.string().trim().min(1).max(20000) }),
-  z.object({ type: z.literal("generate"), feedback: z.string().trim().max(12000).default("") }),
-  z.object({ type: z.literal("approve_spec"), revision: z.number().int().positive() }),
-  z.object({
-    type: z.literal("build"), executionConsent: z.literal(true),
-    mode: z.enum(["manual", "yolo"]), maxRounds: z.number().int().min(0).max(3),
-    maxMinutes: z.number().int().min(1).max(60), objective: text,
-    expectedRevision: z.string().optional(),
-  }),
-  z.object({ type: z.literal("remediate"), executionConsent: z.literal(true), notes: text, expectedRevision: z.string() }),
-  z.object({ type: z.literal("correct_documentation"), executionConsent: z.literal(true), objective: text,
-    files: documentationFilesSchema, expectedRevision: z.string() }).strict(),
-  z.object({ type: z.literal("reopen_spec"), reason: text }),
-  z.object({ type: z.literal("cancel_build") }),
-  z.object({ type: z.literal("inspect_run") }),
-  z.object({ type: z.literal("start_project"), executionConsent: z.literal(true), expectedRevision: z.string() }),
-  z.object({ type: z.literal("stop_project") }),
-  z.object({ type: z.literal("verify_readiness"), ...readinessSchema.shape }).strict(),
-  z.object({ type: z.literal("acknowledge_project_stopped") }),
-  z.object({
-    type: z.literal("assess"), observations: text, outcome: z.enum(["accepted", "changes_requested"]),
-    commands: text,
-  }),
-  z.object({ type: z.literal("discuss"), message: text }),
-  z.object({ type: z.literal("draft_improvement"), request: text }),
-  z.object({ type: z.literal("adopt_improvement"), proposalId: z.string() }),
-  z.object({ type: z.literal("next_cycle"), objective: text }),
-]);
-export type SessionAction = z.infer<typeof sessionActionSchema>;
+type Authorized<T> = T extends { type: "build" } ? T & { executionConsent: true; expectedRevision?: string }
+  : T extends { type: "remediate" | "correct_documentation" | "start_project" } ? T & { executionConsent: true; expectedRevision: string }
+    : T;
+export type SessionAction = Authorized<BridgeIntent>;
 export type SessionMessage = { at: string; author: "human" | "architect" | "kaizen" | "copilot" | "system"; text: string; origin?: "copilot" };
 export type SpecRevision = { number: number; at: string; draft: SpecDraft; approvedAt?: string; stale?: boolean };
 export type Assessment = { at: string; observations: string; outcome: "accepted" | "changes_requested"; commands: string; projectRevision: string };

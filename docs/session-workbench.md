@@ -24,7 +24,7 @@ Selection opens the read-only graphical companion and hands the terminal over to
 
 Automatic placement anchors both new panes to the starting terminal: **Factory UI | Copilot | Project explorer**. It uses Wave 0.14.5's native `createblock` RPC with `splitleft` and `splitright`, then requests focus on the original terminal. Existing panes are not moved, replaced or closed. The adapter checks `wsh version` and rejects unverified versions rather than guessing placement. It uses only the authentication context inherited from that local Wave terminal; tokens are not passed in command arguments or saved to files. On Windows, PowerShell 7 provides the AF_UNIX socket transport that Node's Windows named-pipe transport cannot use. PowerShell 5 can still run `devr` when PowerShell 7 is installed.
 
-An already-installed `devr` function points at this checkout's scripts, so no profile reinstall is needed. The CLI-workflow update does require restarting a factory running older server code. Stop its managed applications first; the launcher refuses an incompatible workflow protocol rather than replacing that process. Relaunch Copilot to load the updated MCP tools.
+When upgrading an older installation, rerun `npm run devr:install` to remove retired launcher flags from its managed profile block, then open a new PowerShell terminal. Restart a factory running older server code after stopping its managed applications and active work; the launcher refuses an incompatible workflow protocol rather than replacing that process. Relaunch Copilot to load the updated MCP tools.
 
 The session already persists `projectPath` when its first buildout creates the project folder. While the native Copilot terminal is running, a lightweight watcher checks the session list every 1.5 seconds and opens that actual directory as a native preview/explorer pane to the right of the same starting terminal. An existing folder opens on session launch; a newly created folder opens when it becomes available. The watcher waits for a real directory, retries transient failures, and stops after successfully opening the explorer so it does not create duplicate panes. It also stops when Copilot exits. A focus-restoration failure after successful creation is reported without retrying pane creation. No project folder is invented or created just to populate the explorer. Reopening the session opens a new explorer for its saved folder; existing explorer panes are not reused or closed.
 
@@ -40,7 +40,7 @@ Say **“What's next?”** for a stage-specific prompt, **“Ask”** to return 
 
 Prompts explicitly separate **current state**, **suggested next step**, **selected action** and **authorization**. “Discuss” selects a conversation, not a recommendation or approval. Every menu defaults to **Pause**. An action executes only after choosing **Approve** and checking the initially unchecked authorization box; accepting a default or choosing Approve alone grants no permission.
 
-**Ask**, **Pause**, declined/cancelled forms, and an interrupted confirmation grant no approval. They do not stop existing workers. Ask returns to conversation rather than reopening the menu immediately. Explicitly confirmed cancellation stops the bound build/review run, or requests abort of the current SDK operation; a late result from an aborted operation cannot publish a draft. Stopping a generated application is a separate choice. No cancellation deletes the session or its saved history.
+**Ask**, **Pause**, declined/cancelled forms, and an interrupted confirmation grant no approval. They do not stop existing workers. Ask returns to conversation rather than reopening the menu immediately. Explicitly confirmed cancellation stops the bound build/review run, or requests abort of a bounded documentation worker; a late result cannot turn an aborted correction into success. Stopping a generated application is a separate choice. No cancellation deletes the session or its saved history.
 
 Old pending requests can be inspected or rejected. A changed state expires approval rather than rebinding the request to new material. Missing native elicitation support fails closed: reconnect with an interactive client; no UI checkbox or ordinary chat response is substituted.
 
@@ -48,7 +48,7 @@ Copilot reports stage changes, evidence-backed outcomes and next decisions. Stat
 
 The installer adds a marked `devr` function to the current-user, all-hosts startup profiles of installed PowerShell versions (Windows PowerShell and PowerShell 7 on Windows). It preserves unrelated profile content and encoding, backs up existing profiles as `<profile>.devr-backup`, and updates only its own marked block on subsequent installs. Existing unmanaged `devr` definitions or blocks owned by another checkout are not overwritten. Use `--profile <file>` to choose a profile explicitly, or `--print` to inspect the generated function without installing. Remove the marked block to uninstall. It does not change your default shell or automatically launch devr when a terminal opens.
 
-The old managed **Factory Sessions** button is removed from `~\.config\waveterm\widgets.json`; unrelated widgets are preserved and the pre-removal file is backed up as `widgets.json.devr-launcher-backup`. Already-open panes are not closed. Use `--config-dir <directory>` for a nondefault Wave configuration location. `npm run wave:install` remains a compatibility alias for the new installer.
+The installer does not create, migrate or remove Wave widgets. Remove any obsolete **Factory Sessions** button manually from your personal Wave configuration. Existing panes are never closed by installation.
 
 `devr --url http://127.0.0.1:4311` selects another local factory port; pass `--url` to the installer to persist that default. From a Wave terminal in this repository, `npm run wave` is a fallback using the same picker and project-folder watcher. Outside Wave, `devr` reports that native Wave context is required rather than opening a disconnected browser.
 
@@ -94,7 +94,7 @@ Use `--url http://127.0.0.1:4311` for another local factory port. Only loopback 
 | Run & assess | Launch/stop the generated application's `npm start`, or use the real project shell. Exercise the app and record commands and observations. | Human assessment tied to a source revision, separate from engine completion. |
 | Kaizen | Discuss evidence and root causes first. Only then explicitly request an improvement draft and choose whether to adopt it. | Project-specific lessons for spec negotiation or approved shared factory guidance; another cycle in the same project. |
 
-In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews still use the factory's SDK engine. Both CLI model turns and SDK agents consume account credits; MCP reads/writes themselves do not start model calls. The graphical companion has no separate SDK conversation controls. Existing lifecycle APIs remain for compatibility, but are not exposed as UI forms or unrestricted MCP action tools. Wave AI is not substituted for Copilot.
+In the connected workflow, consultation, specification negotiation and kaizen stay in the same interactive Copilot CLI conversation. Buildout and independent reviews use bounded SDK workers. Both CLI model turns and SDK workers consume account credits; MCP reads/writes themselves do not start model calls. The graphical companion has no separate SDK conversation controls. Direct run creation/import/approval/cancellation and session-action APIs are removed; mutations use the version-bound CLI bridge. Read-only run/file APIs preserve historical evidence. Wave AI is not substituted for Copilot.
 
 ## Bounded autonomy
 
@@ -136,7 +136,7 @@ On restart, active model operations and applications are marked interrupted rath
 
 Analysis reports and hands-on observations are evidence, not automatically permanent rules. Discuss whether a finding reflects a spec omission, implementation mistake, or reusable weakness before requesting a proposal.
 
-Adopting a **specification** proposal records a lesson for the next negotiation; it does not rewrite the current approved contract. Adopting a **factory** proposal saves bounded, versioned-by-adoption guidance that is supplied to future architecture, implementation, review and kaizen agent requests. Existing agent source files are not rewritten. Current in-flight requests do not change retrospectively.
+Adopting a **specification** proposal records a lesson for the next negotiation; it does not rewrite the current approved contract. Adopting a **factory** proposal saves bounded, versioned-by-adoption guidance visible to the native CLI and supplied to future SDK worker requests. Existing agent source files are not rewritten. Current in-flight requests do not change retrospectively.
 
 The guidance remains subordinate to the approved contract, permissions and human decisions. Its effectiveness is unverified until a subsequent cycle supplies evidence. The target is fewer preventable defects, not suppressed findings or weaker checks.
 
@@ -150,15 +150,7 @@ The activity indicator means **last MCP tool activity**, not that Copilot is con
 
 This is a workflow boundary, not a capability sandbox. A CLI with broad shell/file permissions could bypass the workflow; do not grant it blanket approval to mutate factory state or execute generated code outside the human gates.
 
-### Optional snapshot fallback
-
-The launcher saves a point-in-time context handoff under `.devr\session-context\<session-id>.txt`. Ask the interactive Copilot CLI to read that file, or copy context from the session panel. Refresh live context from the factory directory with:
-
-```powershell
-npm run wave -- --session <session-id> --context
-```
-
-This includes the latest spec, review findings, observations and recent discussion. It is a read-only snapshot fallback, not the live MCP connection. Launching adjacent panes without the MCP configuration does not share state.
+The bridge is the sole supported session handoff. No context snapshot is written or accepted as a substitute for current state. Launching adjacent panes without the MCP configuration does not share state.
 
 ## Persistence and trust
 

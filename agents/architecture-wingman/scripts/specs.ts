@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import path from "node:path";
 import { validateSpecDraft, validateSpecPackage } from "../../../shared/specifications.js";
-import { exportSpecifications } from "../../../wingman/export.js";
+import { exportSpecifications } from "../../../shared/specification-export.js";
 import { readJson, validateWorkspace } from "./records.js";
 
 try {

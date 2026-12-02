@@ -1,5 +1,6 @@
 import type { SpecPackage, Specification } from "../shared/specifications.js";
-import { hash } from "../wingman/inputs.js";
+import { createHash } from "node:crypto";
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export function sampleSpecification(source = "D1"): Specification {
   return {

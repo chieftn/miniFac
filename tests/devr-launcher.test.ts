@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { installProfile, profileBlock } from "../scripts/install-devr.js";
-import { factoryWidget, removeWidget } from "../scripts/install-wave.js";
 import { factoryRoot } from "../scripts/wave.js";
 import { workflowProtocol } from "../shared/workflow.js";
 
@@ -46,21 +45,6 @@ test("PowerShell installation refuses unmanaged commands and malformed managed b
     await assert.rejects(installProfile(file));
     assert.equal(await readFile(file, "utf8"), original);
   }
-});
-test("migration removes only the owned Wave button and preserves unrelated widgets", async (t) => {
-  const root = await temporary(t);
-  const file = path.join(root, "widgets.json");
-  const custom = { label: "Keep me", blockdef: { meta: { view: "term" } } };
-  const original = JSON.stringify({ custom, "devr-factory-sessions": factoryWidget() });
-  await writeFile(file, original);
-  assert.equal(await removeWidget(root), true);
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { custom });
-  assert.equal(await readFile(`${file}.devr-launcher-backup`, "utf8"), original);
-  assert.equal(await removeWidget(root), false);
-  const unrelated = JSON.stringify({ "devr-factory-sessions": custom });
-  await writeFile(file, unrelated);
-  await assert.rejects(removeWidget(root), /unrelated/);
-  assert.equal(await readFile(file, "utf8"), unrelated);
 });
 for (const shell of process.platform === "win32" ? ["powershell.exe", "pwsh.exe"] : ["pwsh"]) {
   test(`installed devr command opens the picker from another directory in ${shell}, forwarding arguments without a model`, async (t) => {

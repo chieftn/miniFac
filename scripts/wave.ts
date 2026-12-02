@@ -50,25 +50,11 @@ export function terminalCopilot(args: string[], cwd: string, platform = process.
     "-NoLogo", "-NoProfile", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
   ] };
 }
-export function wavePlan(session: SessionView, base: string, resume = false, options: { conversationId?: string; stateRoot?: string; replaceBlockId?: string; reuseTerminal?: boolean } = {}): WaveCommand[] {
-  const command = waveCommand();
-  if (options.reuseTerminal && options.replaceBlockId) throw new Error("Cannot replace the terminal while reusing it for Copilot.");
-  if (options.replaceBlockId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(options.replaceBlockId)) {
-    throw new Error("Invalid launcher block ID");
-  }
-  const panel: WaveCommand = { command, args: ["web", "open",
-    ...(options.replaceBlockId ? ["-r", options.replaceBlockId] : []),
-    `${base}/sessions?session=${encodeURIComponent(session.id)}`] };
-  if (options.reuseTerminal) {
-    return [
-      waveLayoutCommand({ side: "left", url: `${base}/sessions?session=${encodeURIComponent(session.id)}` }),
-      terminalCopilot(copilotArgs(session.id, resume, options.conversationId, options.stateRoot), session.projectPath ?? factoryRoot),
-    ];
-  }
-  const copilot: WaveCommand = { command, args: ["run", "--cwd", session.projectPath ?? factoryRoot, "--", "copilot",
-      ...copilotArgs(session.id, resume, options.conversationId, options.stateRoot)] };
-  // Replacing the launcher stops its process, so this must be the final command.
-  return options.replaceBlockId ? [copilot, panel] : [panel, copilot];
+export function wavePlan(session: SessionView, base: string, resume = false, options: { conversationId?: string; stateRoot?: string } = {}): WaveCommand[] {
+  return [
+    waveLayoutCommand({ side: "left", url: `${localBase(base)}/sessions?session=${encodeURIComponent(session.id)}` }),
+    terminalCopilot(copilotArgs(session.id, resume, options.conversationId, options.stateRoot), session.projectPath ?? factoryRoot),
+  ];
 }
 export async function savedConversationId(sessionId: string, home = process.env.COPILOT_HOME ?? path.join(os.homedir(), ".copilot")) {
   factoryMcpPath(sessionId);
@@ -118,64 +104,53 @@ export async function factoryGet<T>(base: string, suffix: string, signal?: Abort
   return result;
 }
 export async function openWorkspace(session: SessionView, base: string, options: {
-  resume?: boolean; autoResume?: boolean; stateRoot?: string; copilotHome?: string; replaceBlockId?: string;
-  reuseTerminal?: boolean; pollMs?: number; warn?: (message: string) => void;
+  resume?: boolean; autoResume?: boolean; stateRoot?: string; copilotHome?: string;
+  pollMs?: number; warn?: (message: string) => void;
   run?: (command: WaveCommand) => Promise<void>;
 } = {}) {
-  if (options.reuseTerminal && options.replaceBlockId) throw new Error("Cannot replace the terminal while reusing it for Copilot.");
-  const context = await factoryGet<{ content: string }>(base, `/${session.id}/context`);
   const stateRoot = options.stateRoot ?? path.join(factoryRoot, ".devr");
-  const directory = path.join(stateRoot, "session-context");
   const configFile = factoryMcpPath(session.id, stateRoot);
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, `${session.id}.txt`), context.content, "utf8");
   await mkdir(path.dirname(configFile), { recursive: true });
   await writeFile(configFile, JSON.stringify(factoryMcpConfig(session.id, base), null, 2), "utf8");
   const conversationId = options.autoResume ? await savedConversationId(session.id, options.copilotHome) : undefined;
-  if (options.reuseTerminal) {
-    const run = options.run ?? runWaveCommand;
-    const place = createWaveLayout({ wshCommand: waveCommand() });
-    const plan = wavePlan(session, localBase(base), options.resume, { conversationId, stateRoot, reuseTerminal: true });
-    await run({ command: waveCommand(), args: ["setmeta", `frame:title=Copilot - ${session.title}`] });
-    if (options.run) await options.run(plan[0]);
-    else {
-      const result = await place({ side: "left", url: `${localBase(base)}/sessions?session=${encodeURIComponent(session.id)}` });
-      if (!result.focusRestored) (options.warn ?? console.error)("Factory pane opened, but Wave could not return focus to Copilot.");
-    }
-    const controller = new AbortController();
-    const watcher = watchProjectFolder({
-      signal: controller.signal, pollMs: options.pollMs, warn: options.warn ?? console.error,
-      shouldRetry: (error) => !(error instanceof WavePaneCreationUncertainError),
-      projectPath: async () => {
-        const sessions = await factoryGet<FactorySession[]>(base, "", controller.signal);
-        const current = sessions.find((item) => item.id === session.id);
-        if (!current) throw new Error("Session not found");
-        return current.projectPath;
-      },
-      open: async (directory) => {
-        const command = waveLayoutCommand({ side: "right", directory });
-        if (options.run) await options.run(command);
-        else {
-          const result = await place({ side: "right", directory }, controller.signal);
-          if (!result.focusRestored && !controller.signal.aborted) {
-            (options.warn ?? console.error)("Project pane opened, but Wave could not return focus to Copilot.");
-          }
-        }
-      },
-    });
-    const cwd = session.projectPath ?? factoryRoot;
-    try {
-      const command = plan[1];
-      if (options.run) await options.run(command);
-      else await runWaveCommand(command, { cwd, label: "Copilot", interactive: true });
-    } finally {
-      controller.abort();
-      await watcher;
-    }
-    return;
+  const run = options.run ?? runWaveCommand;
+  const place = createWaveLayout({ wshCommand: waveCommand() });
+  const plan = wavePlan(session, localBase(base), options.resume, { conversationId, stateRoot });
+  await run({ command: waveCommand(), args: ["setmeta", `frame:title=Copilot - ${session.title}`] });
+  if (options.run) await options.run(plan[0]);
+  else {
+    const result = await place({ side: "left", url: `${localBase(base)}/sessions?session=${encodeURIComponent(session.id)}` });
+    if (!result.focusRestored) (options.warn ?? console.error)("Factory pane opened, but Wave could not return focus to Copilot.");
   }
-  for (const command of wavePlan(session, localBase(base), options.resume, { conversationId, stateRoot, replaceBlockId: options.replaceBlockId })) {
-    await (options.run ?? runWaveCommand)(command);
+  const controller = new AbortController();
+  const watcher = watchProjectFolder({
+    signal: controller.signal, pollMs: options.pollMs, warn: options.warn ?? console.error,
+    shouldRetry: (error) => !(error instanceof WavePaneCreationUncertainError),
+    projectPath: async () => {
+      const sessions = await factoryGet<FactorySession[]>(base, "", controller.signal);
+      const current = sessions.find((item) => item.id === session.id);
+      if (!current) throw new Error("Session not found");
+      return current.projectPath;
+    },
+    open: async (directory) => {
+      const command = waveLayoutCommand({ side: "right", directory });
+      if (options.run) await options.run(command);
+      else {
+        const result = await place({ side: "right", directory }, controller.signal);
+        if (!result.focusRestored && !controller.signal.aborted) {
+          (options.warn ?? console.error)("Project pane opened, but Wave could not return focus to Copilot.");
+        }
+      }
+    },
+  });
+  const cwd = session.projectPath ?? factoryRoot;
+  try {
+    const command = plan[1];
+    if (options.run) await options.run(command);
+    else await runWaveCommand(command, { cwd, label: "Copilot", interactive: true });
+  } finally {
+    controller.abort();
+    await watcher;
   }
 }
 export function localBase(value: string) {
@@ -190,34 +165,27 @@ async function main() {
   const { values } = parseArgs({
     options: {
       session: { type: "string" }, url: { type: "string", default: "http://127.0.0.1:4310" },
-      print: { type: "boolean" }, context: { type: "boolean" },
+      print: { type: "boolean" },
       resume: { type: "boolean" },
     },
   });
   const base = localBase(values.url!);
   if (!values.session) {
-    if (values.print || values.context || values.resume) throw new Error("--print, --context and --resume require --session.");
+    if (values.print || values.resume) throw new Error("--print and --resume require --session.");
     const { runPicker } = await import("./wave-picker.js");
-    await runPicker(base, { reuseTerminal: true });
+    await runPicker(base);
     return;
   }
   factoryMcpPath(values.session);
   const session = await factoryGet<SessionView>(base, `/${values.session}`);
-  if (values.context) { console.log((await factoryGet<{ content: string }>(base, `/${values.session}/context`)).content); return; }
-  const commands = wavePlan(session, base, values.resume, { reuseTerminal: true });
+  const commands = wavePlan(session, base, values.resume);
   if (values.print) { console.log(JSON.stringify(commands, null, 2)); return; }
   if (!process.env.WAVETERM_BLOCKID) throw new Error("Run this launcher inside a Wave terminal.");
   const { probeFactory } = await import("./wave-picker.js");
   if (!await probeFactory(base)) throw new Error("Start this repository's factory before opening a direct session.");
   console.log("The current terminal will run Copilot; the factory panel opens alongside it.");
   console.log("Its project folder opens in Wave's explorer once available.");
-  await openWorkspace(session, base, { resume: values.resume, reuseTerminal: true });
-  console.log(`Session context: ${path.join(factoryRoot, ".devr", "session-context", `${session.id}.txt`)}`);
-  console.log("Copilot is configured with live factory tools. Say: Connect to my factory session and guide me through consultation.");
-  console.log("The Wave companion presents saved discussion, drafts and results; decisions and explicit confirmations stay in Copilot.");
-  console.log("The context file remains an optional fallback, not the live connection.");
-  console.log(`Refresh live context from the factory directory: npm run wave -- --session ${session.id} --context`);
-  console.log("The project explorer opens automatically once the session has a project folder.");
+  await openWorkspace(session, base, { resume: values.resume });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

@@ -24,7 +24,6 @@ const manager = new Orchestrator(new Store(path.join(root, ".devr", "runs")), dr
 const sessions = new Sessions(new SessionStore(path.join(root, ".devr", "sessions")), manager, driver, guidance);
 const app = createApp(manager, port, sessions, root);
 let vite: Awaited<ReturnType<typeof import("vite")["createServer"]>> | undefined;
-app.use("/api", (_req, res) => res.status(404).json({ error: "API route not found" }));
 if (values.production) {
   app.use(express.static(path.join(root, "dist")));
   app.get("/{*path}", (_req, res) => res.sendFile(path.join(root, "dist", "index.html")));
@@ -36,7 +35,7 @@ if (values.production) {
 app.use(errorHandler);
 const server = app.listen(port, "127.0.0.1", () => {
   console.log(`devr: http://127.0.0.1:${port}`);
-  console.log(`Session workbench: http://127.0.0.1:${port}/sessions`);
+  console.log(`Session companion: http://127.0.0.1:${port}/sessions`);
   console.log(`Generated projects: ${outputRoot}`);
   console.log("Generated projects execute on this host. Use a disposable environment for untrusted briefs.");
 });

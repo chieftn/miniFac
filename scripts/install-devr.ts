@@ -3,19 +3,17 @@ import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { factoryRoot, localBase } from "./wave.js";
-import { removeWidget } from "./install-wave.js";
 
 const start = "# >>> devr PowerShell launcher >>>";
 const end = "# <<< devr PowerShell launcher <<<";
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 export function profileBlock(base = "http://127.0.0.1:4310") {
   const command = [process.execPath, fileURLToPath(import.meta.resolve("tsx/cli")),
-    path.join(factoryRoot, "scripts", "wave-picker.ts"), "--url", localBase(base), "--reuse-terminal"];
+    path.join(factoryRoot, "scripts", "wave-picker.ts"), "--url", localBase(base)];
   return `${start}
 function global:devr {
     & ${command.map(quote).join(" ")} @args
@@ -84,16 +82,14 @@ export async function powerShellProfiles() {
 export async function installDevrMain() {
   const { values } = parseArgs({ options: {
     profile: { type: "string", multiple: true },
-    "config-dir": { type: "string", default: path.join(os.homedir(), ".config", "waveterm") },
     url: { type: "string", default: "http://127.0.0.1:4310" }, print: { type: "boolean" },
   } });
   if (values.print) { console.log(profileBlock(values.url)); return; }
   for (const file of values.profile ?? await powerShellProfiles()) {
     console.log(`Installed devr command: ${await installProfile(path.resolve(file), values.url)}`);
   }
-  console.log(await removeWidget(values["config-dir"]!) ? "Removed the managed Factory Sessions button." : "No managed Factory Sessions button to remove.");
   console.log("Open a new PowerShell terminal inside Wave and run: devr");
-  console.log("Existing profile content and unrelated Wave widgets are preserved.");
+  console.log("Existing profile content is preserved.");
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   installDevrMain().catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

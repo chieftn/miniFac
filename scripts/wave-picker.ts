@@ -61,7 +61,7 @@ const display = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g
 export async function runPicker(base = "http://127.0.0.1:4310", options: {
   ask?: (prompt: string) => Promise<string>; print?: (message: string) => void;
   input?: NodeJS.ReadableStream; output?: NodeJS.WritableStream;
-  ensure?: () => Promise<void>; open?: (session: SessionView) => Promise<void>; replaceBlockId?: string; reuseTerminal?: boolean;
+  ensure?: () => Promise<void>; open?: (session: SessionView) => Promise<void>;
 } = {}) {
   base = localBase(base);
   if (!options.ask && !options.input && !process.env.WAVETERM_BLOCKID) throw new Error("Run devr inside a Wave PowerShell terminal, or npm run wave in a Wave terminal.");
@@ -72,22 +72,17 @@ export async function runPicker(base = "http://127.0.0.1:4310", options: {
   terminal?.on("close", () => { closed = true; });
   const ask = options.ask ?? ((prompt: string) => terminal!.question(prompt));
   const open = options.open ?? ((session: SessionView) => openWorkspace(session, base, {
-    autoResume: true, replaceBlockId: options.replaceBlockId, reuseTerminal: options.reuseTerminal,
+    autoResume: true,
   }));
-  const opened = new Set<string>();
   try {
     await (options.ensure ?? (() => ensureFactory(base, { print })))();
     print("\nFACTORY SESSIONS\nChoose a saved engagement or create a new one. No session IDs needed.");
-    print(options.reuseTerminal
-      ? "Select a session: this terminal becomes Copilot, with the factory panel alongside.\n"
-      : options.replaceBlockId
-      ? "Select a session: this picker becomes its factory panel, with Copilot alongside.\n"
-      : "This terminal picker stays open when terminal handoff is disabled.\n");
+    print("Select a session: this terminal becomes Copilot, with the factory panel alongside.\n");
     while (!closed) {
       try {
         const sessions = (await factoryGet<FactorySession[]>(base, "")).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         if (!sessions.length) print("No saved sessions yet.");
-        sessions.forEach((session, index) => print(`${index + 1}. ${display(session.title)} | ${stageNames[session.stage]} | Cycle ${session.cycles.at(-1)?.number ?? 1}${opened.has(session.id) ? " | opened here" : ""}`));
+        sessions.forEach((session, index) => print(`${index + 1}. ${display(session.title)} | ${stageNames[session.stage]} | Cycle ${session.cycles.at(-1)?.number ?? 1}`));
         print("\nN = new session    R = refresh    Q = close picker (workspaces stay open)");
         const choice = (await ask("Session: ")).trim();
         if (choice.toLowerCase() === "q") return;
@@ -109,17 +104,11 @@ export async function runPicker(base = "http://127.0.0.1:4310", options: {
           if (!selected) { print("Choose a listed session number, N, R or Q."); continue; }
           session = await factoryGet<SessionView>(base, `/${selected.id}`);
         }
-        if (opened.has(session.id) && (await ask("This workspace was already opened here. Open additional panes? [y/N]: ")).trim().toLowerCase() !== "y") continue;
-        if (options.reuseTerminal) {
-          handedOff = true;
-          // Release the console reader and raw mode before Copilot inherits stdin.
-          terminal?.close();
-        }
+        handedOff = true;
+        // Release the console reader and raw mode before Copilot inherits stdin.
+        terminal?.close();
         await open(session);
-        if (options.replaceBlockId || options.reuseTerminal) return;
-        opened.add(session.id);
-        print(`\nOpened ${display(session.title)}: session panel and Copilot conversation.`);
-        print("Copilot resumes its saved conversation, or creates one on first use. Your project is not executed.\n");
+        return;
       } catch (error) {
         if (handedOff) throw error;
         if (closed) return;
@@ -132,14 +121,8 @@ export async function runPicker(base = "http://127.0.0.1:4310", options: {
 async function main() {
   const { values } = parseArgs({ options: {
     url: { type: "string", default: "http://127.0.0.1:4310" },
-    "replace-launcher": { type: "boolean" },
-    "reuse-terminal": { type: "boolean" },
   } });
-  if (values["replace-launcher"] && !process.env.WAVETERM_BLOCKID) throw new Error("The temporary picker must run inside a Wave widget.");
-  await runPicker(values.url, {
-    replaceBlockId: values["replace-launcher"] ? process.env.WAVETERM_BLOCKID : undefined,
-    reuseTerminal: values["reuse-terminal"] ?? !values["replace-launcher"],
-  });
+  await runPicker(values.url);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

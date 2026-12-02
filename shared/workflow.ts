@@ -2,7 +2,7 @@ import { activeStatuses } from "./types.js";
 import { stageNames, type SessionView } from "./sessions.js";
 import { evidenceBinding } from "./process-evidence.js";
 
-export const workflowProtocol = 3;
+export const workflowProtocol = 4;
 export function workflowStatus(session: SessionView) {
   const revision = session.revisions.at(-1);
   const cycle = session.cycles.at(-1);

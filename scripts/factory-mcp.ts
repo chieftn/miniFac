@@ -6,7 +6,7 @@ import { z } from "zod";
 import { bridgeCommandSchema, bridgeIntentSchema, type BridgeState } from "../shared/bridge.js";
 import { specificationSchema } from "../shared/specifications.js";
 import { improvementSchema } from "../shared/sessions.js";
-import { wingmanInstructions } from "../wingman/prompt.js";
+import { wingmanInstructions } from "../agents/architecture-wingman/guide.js";
 import { localBase } from "./wave.js";
 import { registerWorkflow } from "./factory-workflow.js";
 import { workflowProtocol, workflowStatus } from "../shared/workflow.js";

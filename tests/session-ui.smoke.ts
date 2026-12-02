@@ -31,6 +31,22 @@ async function eventually(predicate: () => boolean) {
   for (let i = 0; i < 250; i++) { if (predicate()) return; await delay(20); }
   assert.fail("Expected condition was not observed.");
 }
+test("the root route is the same read-only companion, not an editable factory workbench", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const requests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    requests.push(route.request().method());
+    return route.fulfill({ json: [] });
+  });
+  await page.goto(base);
+  await page.getByRole("heading", { name: "Your conversation leads", exact: true }).waitFor();
+  assert.equal(await page.locator("form, textarea, input, select").count(), 0);
+  assert.equal(await page.getByRole("button").count(), 0);
+  assert.deepEqual(requests, []);
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(errors, []);
+});
 test("the companion reports all stages and saved evidence without submitting or approving workflow actions", async (t) => {
   const { page, base, errors } = await browserFixture(t);
   const view = session();

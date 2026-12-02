@@ -1,7 +1,7 @@
 import { mkdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { validateSpecPackage, type SpecPackage } from "../shared/specifications.js";
+import { validateSpecPackage, type SpecPackage } from "./specifications.js";
 
 const bullets = (items: string[]) => items.length ? items.map((item) => `- ${item}`).join("\n") : "- None.";
 export function renderSpecifications(pkg: SpecPackage): Record<string, string> {
@@ -22,7 +22,7 @@ export async function exportSpecifications(value: unknown, directory: string) {
   const pkg = validateSpecPackage(value);
   const target = path.resolve(directory);
   await mkdir(path.dirname(target), { recursive: true });
-  const stage = path.join(path.dirname(target), `.wingman-${randomUUID()}`);
+  const stage = path.join(path.dirname(target), `.devr-spec-${randomUUID()}`);
   await mkdir(stage);
   try {
     for (const [name, content] of Object.entries(renderSpecifications(pkg))) {

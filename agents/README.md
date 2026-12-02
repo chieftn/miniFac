@@ -7,6 +7,7 @@ agents\
   architecture-wingman\
     AGENT.md
     EXECUTION.md
+    guide.ts                         canonical instructions exposed through factory MCP
     skills\<skill-name>\SKILL.md
     references\
     schemas\
@@ -16,6 +17,7 @@ agents\
   skills\<skill-name>\SKILL.md       generated discovery adapters
 shared\
   specifications.ts                shared factory contract source
+  specification-export.ts          portable handoff document renderer
   schemas\                         generated factory JSON Schemas
 scripts\
   sync-agents.ts                   catalog discovery/synchronization

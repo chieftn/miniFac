@@ -1,4 +1,4 @@
-import { CopilotClient, RuntimeConnection, defineTool, type SessionToolOptions, type MessageOptions } from "@microsoft/copilot-sdk";
+import { CopilotClient, RuntimeConnection, defineTool, type SessionToolOptions } from "@microsoft/copilot-sdk";
 import { z } from "zod";
 import path from "node:path";
 import os from "node:os";
@@ -12,7 +12,6 @@ export type AgentRequest<T> = {
   model: string;
   signal: AbortSignal;
   log: (message: string) => void;
-  attachments?: MessageOptions["attachments"];
   instructions?: string;
 };
 export interface AgentDriver {
@@ -83,7 +82,7 @@ ${request.instructions ?? ""}`,
     if (request.signal.aborted) abort();
     const unsubscribe = session.on("assistant.message", (event) => request.log(event.data.content));
     try {
-      await session.sendAndWait({ prompt: request.prompt, attachments: request.attachments }, 600000);
+      await session.sendAndWait({ prompt: request.prompt }, 600000);
       request.signal.throwIfAborted();
       if (!submitted) throw new Error(`${request.role} did not submit a structured result`);
       return result as T;

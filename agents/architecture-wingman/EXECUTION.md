@@ -2,7 +2,7 @@
 
 ## Invoke here
 
-Select the agent in Copilot CLI with `/agent architecture-wingman`. From a new terminal in this repository, use `copilot --agent architecture-wingman`. The native agent uses the current conversation and attached evidence; it does not require `npm run wingman` or a web server.
+Select the agent in Copilot CLI with `/agent architecture-wingman`. From a new terminal in this repository, use `copilot --agent architecture-wingman`. The native agent uses the current conversation and attached evidence; standalone design and export helpers do not require a web server.
 
 `.github\agents\architecture-wingman.agent.md` is the discovery adapter. `.github\skills\<name>\SKILL.md` files are discovery adapters that load canonical procedures from this directory. They are not independent copies of the procedures. After adding discovery files, refresh agent/skill discovery or start a new CLI session if the current session does not list them.
 
@@ -60,6 +60,6 @@ npm run specs:export -- --draft ".\architecture-work\demo\draft.json" --out ".\s
 
 The draft envelope is `{ "format": "devr-spec-draft", "version": 1, "sources": [...], "specification": {...} }`. Read the full generated `shared\schemas\factory-draft.json`; do not substitute an architecture summary for the specification contract.
 
-To validate an approved package, use `npm run specs:validate -- ".\specs\demo\manifest.json"`. The factory UI imports that manifest. Export never calls the factory API.
+To validate an approved package, use `npm run specs:validate -- ".\specs\demo\manifest.json"`. Export never calls the factory API. To use its specification in a connected factory session, publish it through the native CLI bridge as an unapproved draft; contract approval and bounded execution each require separate native confirmation. There is no web import or standalone run-approval path.
 
 Approval flags/markers record the user's decision; they are not cryptographic signatures. Native CLI file/tool restrictions are not a sandbox. Keep secrets out of evidence and review artifacts before committing.

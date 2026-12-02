@@ -9,13 +9,6 @@ import { Orchestrator } from "../server/orchestrator.js";
 import { samplePackage } from "./spec-fixture.js";
 import { projectRevision } from "../server/project-history.js";
 
-const architecture = {
-  summary: "A focused web service",
-  design: "Use Node.js and implement a bounded, validated JSON endpoint.",
-  acceptanceCriteria: ["Invalid input returns 400"],
-  risks: ["Memory is bounded"],
-  questions: ["Who is the customer?"],
-};
 const finding = {
   severity: "high" as const,
   title: "Missing input validation",
@@ -38,10 +31,6 @@ class FakeDriver implements AgentDriver {
   async execute<T>(request: AgentRequest<T>): Promise<T> {
     this.calls.push(request as AgentRequest<unknown>);
     request.signal.throwIfAborted();
-    if (request.role === "architecture") {
-      assert.deepEqual(request.tools, []);
-      return request.schema.parse(architecture);
-    }
     if (request.role === "implementation" || request.role === "remediation") {
       if (this.onImplementation) await this.onImplementation(request as AgentRequest<unknown>);
       request.signal.throwIfAborted();
@@ -82,30 +71,20 @@ async function fixture(t: TestContext, onCheck?: (root: string, task: string, si
   t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }); });
   return { root, driver, commands, manager, store, setFailChecks: () => { failChecks = true; } };
 }
-const input = { brief: "Build a bounded JSON web service", model: "", maxRounds: 2 };
-const approval = { design: architecture.design, notes: "Use the stated acceptance criteria", executionConsent: true as const };
-
-test("architecture waits for explicit approval and writes no code or executes checks", async (t) => {
-  const { manager, commands, driver, store } = await fixture(t);
-  const run = manager.create(input);
-  assert.throws(() => manager.approve(run.id, approval), /Another phase/);
-  await manager.wait(run.id);
-  assert.equal(run.status, "awaiting_approval");
-  assert.deepEqual(await readdir(run.projectPath), []);
-  assert.deepEqual(commands, []);
-  assert.deepEqual(driver.calls.map((call) => call.role), ["architecture"]);
-  assert.throws(() => manager.approve(run.id, { ...approval, executionConsent: false as unknown as true }), /consent/);
-  assert.equal(store.get(run.id).status, "awaiting_approval");
-});
+const sessionOptions = {
+  model: "", maxRounds: 2, mode: "manual" as const, maxMinutes: 5,
+  objective: "Implement the approved specification, preserving existing manual changes.",
+  executionConsent: true as const,
+};
 
 test("approved design builds a separate project and completes only after all reviewers and checks", async (t) => {
   const { manager, commands, driver, store } = await fixture(t);
-  const run = manager.create(input);
-  await manager.wait(run.id);
-  manager.approve(run.id, { ...approval, design: "An explicitly edited approved architecture." });
+  const pkg = samplePackage();
+  pkg.specification.architecture.context = "An explicitly edited approved architecture.";
+  const run = await manager.startSessionBuild(pkg, sessionOptions);
   await manager.wait(run.id);
   assert.equal(run.status, "completed");
-  assert.equal(run.approvedDesign, "An explicitly edited approved architecture.");
+  assert.match(run.approvedDesign!, /explicitly edited approved architecture/);
   assert.deepEqual(commands, ["install", "test", "build"]);
   assert.deepEqual(Object.keys(run.reviews[0].reports).sort(), [...reviewers].sort());
   assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /explicitly edited/);
@@ -131,9 +110,7 @@ test("post-validation reviewers see generated lockfiles and evidence binds to th
     severity: "medium", title: "Incorrect lockfile documentation", file: "README.md", line: 1,
     evidence: "README claims no lockfile, but validation created package-lock.json.", recommendation: "Reconcile the README with the final lockfile.",
   }] };
-  const run = f.manager.create({ ...input, maxRounds: 0 });
-  await f.manager.wait(run.id);
-  f.manager.approve(run.id, approval);
+  const run = await f.manager.startSessionBuild(samplePackage(), { ...sessionOptions, maxRounds: 0 });
   await f.manager.wait(run.id);
   assert.equal(run.status, "blocked");
   const revision = await projectRevision(run.projectPath);
@@ -142,19 +119,19 @@ test("post-validation reviewers see generated lockfiles and evidence binds to th
   assert.ok(run.checks.every((check) => check.projectRevision === revision && check.observer === "factory"));
 });
 
-test("project numbering starts at one and continues across handoff imports and restarts", async (t) => {
+test("project numbering starts at one and continues across session builds and restarts", async (t) => {
   const { manager, root, driver, store } = await fixture(t);
   const output = path.join(root, "projects");
-  const first = manager.create(input);
+  const first = await manager.startSessionBuild(samplePackage(), sessionOptions);
   await manager.wait(first.id);
   assert.equal(first.projectPath, path.join(output, "project1"));
-  const second = manager.importSpecifications(samplePackage(), { model: "", maxRounds: 0 });
+  const second = await manager.startSessionBuild(samplePackage(), sessionOptions);
   assert.equal(second.projectPath, path.join(output, "project2"));
-  assert.deepEqual(await readdir(second.projectPath), []);
-  manager.cancel(second.id);
+  await manager.wait(second.id);
   const restored = new Orchestrator(new Store(path.join(root, "runs")), driver, output);
   t.after(() => restored.close());
-  const third = restored.importSpecifications(samplePackage(), { model: "", maxRounds: 0 });
+  const third = await restored.startSessionBuild(samplePackage(), sessionOptions);
+  await restored.wait(third.id);
   assert.equal(third.projectPath, path.join(output, "project3"));
   assert.equal(store.get(first.id).projectPath, first.projectPath);
   assert.deepEqual(await readdir(output), ["project1", "project2", "project3"]);
@@ -167,7 +144,8 @@ test("project allocation skips existing folders and files without touching their
   await writeFile(path.join(output, "project3", "keep.txt"), "existing project");
   await writeFile(path.join(output, "project8"), "reserved by another user");
   await mkdir(path.join(output, "notes"));
-  const run = manager.importSpecifications(samplePackage(), { model: "", maxRounds: 0 });
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
+  await manager.wait(run.id);
   assert.equal(run.projectPath, path.join(output, "project9"));
   assert.equal(await readFile(path.join(output, "project3", "keep.txt"), "utf8"), "existing project");
   assert.equal(await readFile(path.join(output, "project8"), "utf8"), "reserved by another user");
@@ -176,9 +154,7 @@ test("project allocation skips existing folders and files without touching their
 test("blocking findings cause remediation and a fresh complete review round", async (t) => {
   const { manager, driver, commands } = await fixture(t);
   driver.initialFinding = true;
-  const run = manager.create(input);
-  await manager.wait(run.id);
-  manager.approve(run.id, approval);
+  const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, mode: "yolo" });
   await manager.wait(run.id);
   assert.equal(run.status, "completed");
   assert.equal(run.round, 1);
@@ -192,9 +168,7 @@ test("blocking findings cause remediation and a fresh complete review round", as
 test("persistent findings exhaust the exact remediation bound without claiming success", async (t) => {
   const { manager, driver } = await fixture(t);
   driver.persistentFinding = true;
-  const run = manager.create({ ...input, maxRounds: 1 });
-  await manager.wait(run.id);
-  manager.approve(run.id, approval);
+  const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, mode: "yolo", maxRounds: 1 });
   await manager.wait(run.id);
   assert.equal(run.status, "blocked");
   assert.equal(run.reviews.length, 2);
@@ -206,9 +180,7 @@ test("failed checks and missing manifests cannot complete even with clean review
     const { manager, driver, setFailChecks, commands } = await fixture(t);
     driver.noManifest = noManifest;
     setFailChecks();
-    const run = manager.create({ ...input, maxRounds: 0 });
-    await manager.wait(run.id);
-    manager.approve(run.id, approval);
+    const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, maxRounds: 0 });
     await manager.wait(run.id);
     assert.equal(run.status, "blocked");
     assert.ok(run.checks.some((check) => check.exitCode !== 0));
@@ -219,9 +191,7 @@ test("failed checks and missing manifests cannot complete even with clean review
 test("a failed specialist cannot be treated as a clean review", async (t) => {
   const { manager, driver } = await fixture(t);
   driver.failReviewer = "security";
-  const run = manager.create(input);
-  await manager.wait(run.id);
-  manager.approve(run.id, approval);
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
   await manager.wait(run.id);
   assert.equal(run.status, "failed");
   assert.match(run.error!, /Reviewer unavailable/);
@@ -235,9 +205,7 @@ test("low-severity findings remain advisory while invalid evidence fails the rev
       summary: "An advisory observation",
       findings: [{ ...finding, severity: "low", line: invalid ? 999 : 1 }],
     };
-    const run = manager.create({ ...input, maxRounds: 0 });
-    await manager.wait(run.id);
-    manager.approve(run.id, approval);
+    const run = await manager.startSessionBuild(samplePackage(), { ...sessionOptions, maxRounds: 0 });
     await manager.wait(run.id);
     assert.equal(run.status, invalid ? "failed" : "completed");
     if (invalid) assert.match(run.error!, /invalid source line/);
@@ -255,11 +223,9 @@ test("cancellation aborts implementation and prevents checks, reviews, and late 
       request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
     });
   };
-  const run = manager.create(input);
-  await manager.wait(run.id);
-  manager.approve(run.id, approval);
+  const run = await manager.startSessionBuild(samplePackage(), sessionOptions);
   await implementationStarted;
-  assert.throws(() => manager.create(input), /Another phase/);
+  await assert.rejects(manager.startSessionBuild(samplePackage(), sessionOptions), /Another phase/);
   manager.cancel(run.id);
   await manager.wait(run.id);
   assert.equal(run.status, "cancelled");
@@ -269,8 +235,11 @@ test("cancellation aborts implementation and prevents checks, reviews, and late 
 
 test("restarting preserves approval gates and marks active work interrupted", async (t) => {
   const { manager, root, store } = await fixture(t);
-  const awaiting = manager.create(input);
+  const awaiting = await manager.startSessionBuild(samplePackage(), sessionOptions);
   await manager.wait(awaiting.id);
+  awaiting.status = "awaiting_approval";
+  delete awaiting.execution;
+  store.save(awaiting);
   const active = { ...awaiting, id: "active-run", status: "reviewing" as const };
   store.save(active);
   const restored = new Store(path.join(root, "runs"));
@@ -278,33 +247,12 @@ test("restarting preserves approval gates and marks active work interrupted", as
   assert.equal(restored.get("active-run").status, "interrupted");
 });
 
-test("wingman handoff skips architecture regeneration but still requires factory execution approval", async (t) => {
-  const { manager, driver, commands } = await fixture(t);
-  const run = manager.importSpecifications(samplePackage(), { model: "", maxRounds: 0 });
-  assert.equal(run.status, "awaiting_approval");
-  assert.equal(run.specification?.specification.tasks[0].id, "T1");
-  assert.equal(driver.calls.length, 0);
-  assert.equal(commands.length, 0);
-  assert.equal(run.executionConsent, undefined);
-  manager.approve(run.id, { ...approval, design: run.architecture!.design });
-  await manager.wait(run.id);
-  assert.equal(run.status, "completed");
-  assert.ok(!driver.calls.some((call) => call.role === "architecture"));
-  assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /T1/);
-  assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /ownedFiles/);
-});
-
-const sessionOptions = {
-  model: "", maxRounds: 2, mode: "manual" as const, maxMinutes: 5,
-  objective: "Implement the approved specification, preserving existing manual changes.",
-  executionConsent: true as const,
-};
 
 test("session build executes the approved specification, records instructions and snapshots, and locks awaited setup", async (t) => {
   const { manager, driver, store, root } = await fixture(t);
   const pending = manager.startSessionBuild(samplePackage(), sessionOptions);
   assert.equal(manager.busy, true);
-  assert.throws(() => manager.create(input), /Another phase/);
+  await assert.rejects(manager.startSessionBuild(samplePackage(), sessionOptions), /Another phase/);
   const run = await pending;
   await manager.wait(run.id);
   assert.equal(manager.busy, false);
@@ -320,6 +268,8 @@ test("session build executes the approved specification, records instructions an
   const request = driver.calls.find((call) => call.role === "implementation")!;
   assert.match(request.prompt, /approved specification is authoritative/);
   assert.match(request.prompt, /Inspect the current source/);
+  assert.match(request.prompt, /T1/);
+  assert.match(request.prompt, /ownedFiles/);
   assert.ok(!driver.calls.some((call) => call.role === "architecture"));
 });
 
@@ -347,7 +297,6 @@ test("manual session stops before repair, requires consent per pass, and cannot 
   assert.equal(run.status, "blocked");
   assert.equal(driver.calls.filter((call) => call.role === "remediation").length, 2);
   await assert.rejects(manager.resumeSessionBuild(run.id, resume), /awaiting_remediation/);
-  assert.throws(() => manager.approve(run.id, approval), /awaiting architecture approval/);
 });
 
 test("zero-round manual session blocks and yolo exhausts exactly the allowed repair passes", async (t) => {
@@ -483,7 +432,7 @@ test("close waits for awaited session setup, cancels its job and leaves no late 
   await closing;
   assert.equal(manager.busy, false);
   assert.equal(run.status, "cancelled");
-  assert.throws(() => manager.create(input), /closed/);
+  await assert.rejects(manager.startSessionBuild(samplePackage(), sessionOptions), /closed/);
   await manager.close();
 });
 

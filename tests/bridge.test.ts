@@ -19,10 +19,11 @@ import { FactoryGuidance, GuidedDriver } from "../server/factory-guidance.js";
 import { createApp, errorHandler } from "../server/app.js";
 import type { AgentDriver } from "../server/agents.js";
 import { sampleSpecification } from "./spec-fixture.js";
+import { confirmAction, recordExchange } from "./session-helpers.js";
 
 async function fixture(t: TestContext, options: {
   elicit?: (params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>;
-  pauseImplementation?: boolean; pauseArchitecture?: boolean;
+  pauseImplementation?: boolean; pauseDocumentation?: boolean;
 } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "devr-bridge-"));
   const roles: string[] = [];
@@ -30,10 +31,6 @@ async function fixture(t: TestContext, options: {
   const raw: AgentDriver = {
     async execute(request) {
       roles.push(request.role);
-      if (options.pauseArchitecture && request.role === "session-architect") {
-        await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
-        return request.schema.parse(sampleSpecification());
-      }
       if (["implementation", "remediation"].includes(request.role)) {
         if (options.pauseImplementation) await new Promise((_, reject) => {
           if (request.signal.aborted) reject(request.signal.reason);
@@ -49,6 +46,10 @@ async function fixture(t: TestContext, options: {
         return request.schema.parse({ summary: "Implemented fixture", runInstructions: "npm start" });
       }
       if (request.role === "documentation-correction") {
+        if (options.pauseDocumentation) {
+          await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+          return request.schema.parse({ summary: "Late cancelled correction result" });
+        }
         await request.tools.find((item) => item.name === "project_write")!.handler!({ path: "README.md", content: "Corrected fixture documentation.\n" },
           { sessionId: "test", toolCallId: "test", toolName: "project_write", arguments: {} });
         return request.schema.parse({ summary: "Corrected only the approved README." });
@@ -206,15 +207,15 @@ test("bridge writes are version-pinned and explicit approval cannot be fabricate
   });
   assert.equal(invalid.status, 400);
   assert.equal((await f.sessions.view(f.view.id)).revisions[0].approvedAt, undefined);
-  await f.sessions.action(f.view.id, { type: "intake", notes: "Changed source design" });
+  await recordExchange(f.sessions, f.view.id, "Changed source design", "The draft must be revised.", "Changed source design");
   await assert.rejects(f.confirm(request.id), /Session changed/);
   assert.equal((await f.sessions.view(f.view.id)).revisions[0].approvedAt, undefined);
   state = await f.state();
   await f.tool("factory_publish_specification", { expectedVersion: state.version, specification: sampleSpecification() });
-  await f.sessions.action(f.view.id, { type: "approve_spec", revision: 2 });
-  const built = await f.sessions.action(f.view.id, { type: "build", executionConsent: true, mode: "manual", maxMinutes: 2, maxRounds: 0, objective: "Initial build" });
+  await confirmAction(f.sessions, f.view.id, { type: "approve_spec", revision: 2 });
+  const built = await confirmAction(f.sessions, f.view.id, { type: "build", executionConsent: true, mode: "manual", maxMinutes: 2, maxRounds: 0, objective: "Initial build" });
   await f.manager.wait(built.run!.id);
-  await f.sessions.action(f.view.id, { type: "inspect_run" });
+  await confirmAction(f.sessions, f.view.id, { type: "inspect_run" });
   state = await f.state();
   await f.tool("factory_request_action", { expectedVersion: state.version, reason: "Start the inspected source", action: { type: "start_project" } });
   request = (await f.state()).session.copilot!.requests.at(-1)!;
@@ -242,9 +243,10 @@ test("Wave's generated MCP configuration starts an actual stdio bridge without a
   assert.equal(live.id, f.view.id);
   assert.equal(live.stage, "consultation");
   const args = wavePlan(f.view, f.base)[1].args;
-  assert.ok(args.includes("--additional-mcp-config"));
-  assert.match(args[args.indexOf("--additional-mcp-config") + 1], /\.json$/);
-  assert.ok(args.includes("--interactive"));
+  const text = args.includes("-EncodedCommand") ? Buffer.from(args[args.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le") : args.join(" ");
+  assert.match(text, /--additional-mcp-config/);
+  assert.match(text, /\.json/);
+  assert.match(text, /--interactive/);
   assert.deepEqual(f.roles, []);
   await assert.rejects(f.tool("factory_run_evidence", { runId: "11223344-1122-4122-8122-112233445566" }), /belonging/);
 });
@@ -292,7 +294,7 @@ test("native workflow scopes and confirms a completed-run correction without reb
   const request = await draftFor(f);
   answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
   await f.confirm(request.id);
-  const started = await f.sessions.action(f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+  const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
     objective: "Build the approved fixture", executionConsent: true });
   await f.manager.wait(started.run!.id);
   const before = await f.sessions.view(f.view.id);
@@ -322,10 +324,10 @@ test("native Run & Assess can authorize a fresh bounded continuation without reo
   const request = await draftFor(f);
   answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
   await f.confirm(request.id);
-  const started = await f.sessions.action(f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+  const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
     objective: "Build the approved fixture", executionConsent: true });
   await f.manager.wait(started.run!.id);
-  const before = await f.sessions.action(f.view.id, { type: "inspect_run" });
+  const before = await confirmAction(f.sessions, f.view.id, { type: "inspect_run" });
   answers.push({ action: "accept", content: { choice: "build" } },
     { action: "accept", content: { objective: "Resolve review feedback against the approved contract.", mode: "manual", maxRounds: 1, maxMinutes: 4 } },
     { action: "accept", content: { choice: "pause" } });
@@ -383,7 +385,7 @@ test("native confirmation fails closed without elicitation, with fabricated appr
     return { action: "accept", content: { choice: "approve", authorize: true } };
   } });
   const request = await draftFor(f);
-  mutate = async () => { await f.sessions.action(f.view.id, { type: "intake", notes: "Changed while the prompt was open" }); };
+  mutate = async () => { await recordExchange(f.sessions, f.view.id, "Changed while the prompt was open", "The draft is now stale.", "Changed while the prompt was open"); };
   await assert.rejects(f.tool("factory_confirm_action", { requestId: request.id }), /Session changed/);
   const saved = await f.state();
   assert.equal(saved.session.revisions[0].approvedAt, undefined);
@@ -415,7 +417,7 @@ test("expired requests remain rejectable and interrupting a confirmation cannot 
   await delay(50);
   assert.equal((await f.state()).session.revisions[0].approvedAt, undefined);
   assert.equal((await f.state()).session.copilot!.requests[0].status, "pending");
-  await f.sessions.action(f.view.id, { type: "intake", notes: "Changed after interruption" });
+  await recordExchange(f.sessions, f.view.id, "Changed after interruption", "The draft is now stale.", "Changed after interruption");
   stale = true;
   const rejected = await f.tool("factory_confirm_action", { requestId: request.id });
   assert.equal(rejected.outcome, "rejected");
@@ -460,21 +462,26 @@ test("guided stage prompts collect human build limits and keep Ask separate from
   assert.equal(after.session.revisions[0].number, 1);
   assert.equal(answers.length, 0);
 });
-test("native cancellation aborts an SDK operation and a late worker result cannot publish a draft", async (t) => {
-  const f = await fixture(t, { pauseArchitecture: true, elicit: (params) => ({
-    action: "accept", content: { choice: params.message.startsWith("Stop factory") ? "approve" : "cancel_operation", authorize: true },
+test("native cancellation aborts the bounded documentation worker without accepting a late result", async (t) => {
+  const f = await fixture(t, { pauseDocumentation: true, elicit: (params) => ({
+    action: "accept", content: { choice: "authorize" in params.requestedSchema.properties ? "approve" : "cancel_operation", authorize: true },
   }) });
-  await f.sessions.action(f.view.id, { type: "intake", notes: "A bounded greeting service" });
-  const generation = f.sessions.action(f.view.id, { type: "generate" }).then(() => assert.fail("Cancelled worker published"), (error) => error);
-  for (let i = 0; i < 100 && !f.roles.includes("session-architect"); i++) await delay(10);
-  assert.ok(f.roles.includes("session-architect"));
-  await assert.rejects(f.sessions.cancelOperation(f.view.id, { expectedVersion: "outdated", operation: "session-architect" }), /Session changed/);
+  const request = await draftFor(f);
+  await f.confirm(request.id);
+  const built = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2, objective: "Build the approved fixture" });
+  await f.manager.wait(built.run!.id);
+  await confirmAction(f.sessions, f.view.id, { type: "correct_documentation", objective: "Correct only the README", files: ["README.md"] });
+  for (let i = 0; i < 100 && !f.roles.includes("documentation-correction"); i++) await delay(10);
+  assert.ok(f.roles.includes("documentation-correction"));
+  await assert.rejects(f.sessions.cancelOperation(f.view.id, { expectedVersion: "outdated", operation: "documentation-correction" }), /Session changed/);
   const cancelled = await f.tool("factory_workflow", { mode: "cancel" });
   assert.equal(cancelled.outcome, "cancellation_requested");
-  await generation;
+  for (let i = 0; i < 500 && f.sessions.busy; i++) await delay(10);
   const saved = await f.state();
   assert.equal(saved.session.operation, undefined);
-  assert.equal(saved.session.revisions.length, 0);
-  assert.equal(saved.session.stage, "consultation");
+  assert.equal(saved.session.corrections![0].status, "cancelled");
+  assert.equal(saved.session.corrections![0].verification, undefined);
+  assert.equal(saved.session.revisions.length, 1);
+  assert.equal(saved.session.run!.status, "completed");
   assert.ok(saved.session.messages.some((item) => item.text.includes("Requested cancellation")));
 });

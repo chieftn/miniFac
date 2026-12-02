@@ -3,14 +3,9 @@ import type { SpecPackage } from "./specifications.js";
 
 export const reviewers = ["security", "performance", "correctness", "maintainability"] as const;
 export type Reviewer = (typeof reviewers)[number];
-export const architectureSchema = z.object({
-  summary: z.string().min(1),
-  design: z.string().min(1).describe("Markdown: customer needs, assumptions, API, components, data model, deployment, failures, security, scale, tradeoffs."),
-  acceptanceCriteria: z.array(z.string().min(1)).min(1),
-  risks: z.array(z.string()),
-  questions: z.array(z.string()),
-});
-export type Architecture = z.infer<typeof architectureSchema>;
+export type Architecture = {
+  summary: string; design: string; acceptanceCriteria: string[]; risks: string[]; questions: string[];
+};
 export const findingSchema = z.object({
   severity: z.enum(["critical", "high", "medium", "low"]),
   title: z.string().min(1),
@@ -54,16 +49,6 @@ export type Run = {
   events: RunEvent[];
   error?: string;
 };
-export const createRunSchema = z.object({
-  brief: z.string().trim().min(10).max(20000),
-  model: z.string().trim().max(100).default(""),
-  maxRounds: z.number().int().min(0).max(3).default(2),
-});
-export const approveSchema = z.object({
-  design: z.string().trim().min(10).max(40000),
-  notes: z.string().trim().max(10000).default(""),
-  executionConsent: z.literal(true),
-});
 export const activeStatuses: Status[] = ["architecting", "implementing", "reviewing", "remediating"];
 export function blockingFindings(reports: Partial<Record<Reviewer, Review>>) {
   return Object.values(reports).flatMap((report) => report?.findings ?? []).filter((finding) => finding.severity !== "low");

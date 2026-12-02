@@ -2,8 +2,8 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ElicitRequestFormParams } from "@modelcontextprotocol/sdk/types.js";
 import { setTimeout as delay } from "node:timers/promises";
-import type { BridgeIntent, BridgeState } from "../shared/bridge.js";
-import { workflowStatus } from "../shared/workflow.js";
+import type { BridgeIntent, BridgeState } from "../src/shared/bridge.js";
+import { workflowStatus } from "../src/shared/workflow.js";
 
 type Form = ElicitRequestFormParams["requestedSchema"];
 export function registerWorkflow(server: McpServer, options: {
@@ -167,7 +167,7 @@ export function registerWorkflow(server: McpServer, options: {
         type: "object", properties, required: Object.keys(properties).filter((key) => key !== "expectedBody"),
       }, extra.signal);
       if (!content) return result({ outcome: "pause", instruction: "No action was proposed or executed. Return to chat." });
-      const { bridgeIntentSchema } = await import("../shared/bridge.js");
+      const { bridgeIntentSchema } = await import("../src/shared/bridge.js");
       if (choice === "correct_documentation" && typeof content.files === "string") content.files = content.files.split(/[,\r\n]+/).map((file) => file.trim()).filter(Boolean);
       if (choice === "verify_readiness" && content.expectedBody === "") delete content.expectedBody;
       action = bridgeIntentSchema.parse({ ...content, type: choice });

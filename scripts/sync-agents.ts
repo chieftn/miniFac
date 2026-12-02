@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { specDraftSchema, specPackageSchema } from "../shared/specifications.js";
+import { specDraftSchema, specPackageSchema } from "../src/shared/specifications.js";
 
 export async function collectAgentAdapters(root: string) {
   const assets = new Map<string, string>();
@@ -55,7 +55,7 @@ Keep this skill in the foreground conversation unless the user explicitly reques
 export async function syncAgentAssets(root: string, check = false) {
   const assets = await collectAgentAdapters(root);
   for (const [name, schema] of [["factory-draft", specDraftSchema], ["factory-package", specPackageSchema]] as const) {
-    assets.set(path.join("shared", "schemas", `${name}.json`), JSON.stringify({
+    assets.set(path.join("src", "shared", "schemas", `${name}.json`), JSON.stringify({
       ...z.toJSONSchema(schema), $id: `urn:devr:${name}`, title: name,
     }, null, 2) + "\n");
   }

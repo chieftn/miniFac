@@ -58,7 +58,7 @@ npm run specs:validate -- ".\architecture-work\demo\draft.json"
 npm run specs:export -- --draft ".\architecture-work\demo\draft.json" --out ".\specs\demo" --approve
 ```
 
-The draft envelope is `{ "format": "devr-spec-draft", "version": 1, "sources": [...], "specification": {...} }`. Read the full generated `shared\schemas\factory-draft.json`; do not substitute an architecture summary for the specification contract.
+The draft envelope is `{ "format": "devr-spec-draft", "version": 1, "sources": [...], "specification": {...} }`. Read the full generated `src\shared\schemas\factory-draft.json`; do not substitute an architecture summary for the specification contract.
 
 To validate an approved package, use `npm run specs:validate -- ".\specs\demo\manifest.json"`. Export never calls the factory API. To use its specification in a connected factory session, publish it through the native CLI bridge as an unapproved draft; contract approval and bounded execution each require separate native confirmation. There is no web import or standalone run-approval path.
 

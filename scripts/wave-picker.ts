@@ -3,9 +3,9 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { FactorySession, SessionView } from "../shared/sessions.js";
-import { stageNames } from "../shared/sessions.js";
-import { workflowProtocol } from "../shared/workflow.js";
+import type { FactorySession, SessionView } from "../src/shared/sessions.js";
+import { stageNames } from "../src/shared/sessions.js";
+import { workflowProtocol } from "../src/shared/workflow.js";
 import { factoryGet, factoryRoot, localBase, openWorkspace, runWaveCommand, waveCommand, waveProcess, type WaveCommand } from "./wave.js";
 
 function refused(error: unknown): boolean {
@@ -42,7 +42,7 @@ export async function ensureFactory(base: string, options: {
   if (await probe()) return;
   options.print?.("Starting the factory in its own Wave terminal...");
   const server = waveProcess(process.execPath, [
-    fileURLToPath(import.meta.resolve("tsx/cli")), path.join(factoryRoot, "server", "index.ts"),
+    fileURLToPath(import.meta.resolve("tsx/cli")), path.join(factoryRoot, "src", "server", "index.ts"),
     "--port", new URL(base).port || "80",
   ]);
   await (options.run ?? runWaveCommand)({

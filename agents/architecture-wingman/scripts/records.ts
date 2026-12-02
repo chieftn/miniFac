@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
-import type { SpecDraft } from "../../../shared/specifications.js";
-import { validateSpecDraft } from "../../../shared/specifications.js";
+import type { SpecDraft } from "../../../src/shared/specifications.js";
+import { validateSpecDraft } from "../../../src/shared/specifications.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const recordFiles = {

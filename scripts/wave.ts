@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import type { FactorySession, SessionView } from "../shared/sessions.js";
+import type { FactorySession, SessionView } from "../src/shared/sessions.js";
 import { watchProjectFolder } from "./wave-project.js";
 import { createWaveLayout, waveLayoutCommand, WavePaneCreationUncertainError } from "./wave-layout.js";
 

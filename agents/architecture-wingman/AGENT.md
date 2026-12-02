@@ -71,7 +71,7 @@ Never mark an ADR accepted or a specification approved without an explicit user 
 
 ## Factory specification discipline
 
-Use the shared `shared\schemas\factory-draft.json` for the handoff draft. It contains an evidence inventory and a `specification` with:
+Use the shared `src\shared\schemas\factory-draft.json` for the handoff draft. It contains an evidence inventory and a `specification` with:
 
 - Problem and desired outcome, explicit in/out of scope, constraints, traceable requirements, and observable acceptance criteria covering relevant success, rejection, and boundary cases.
 - Explicit assumptions and blocking/nonblocking questions.

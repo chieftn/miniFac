@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["server", "shared", "src", "wingman", "agents", "scripts", "tests", "vite.config.ts"]
+  "include": ["src", "agents", "scripts", "tests", "vite.config.ts"]
 }

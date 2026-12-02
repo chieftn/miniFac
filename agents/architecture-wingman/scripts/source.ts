@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { evidenceSchema } from "../../../shared/specifications.js";
+import { evidenceSchema } from "../../../src/shared/specifications.js";
 
 try {
   const { values } = parseArgs({

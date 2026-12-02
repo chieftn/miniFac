@@ -44,7 +44,7 @@ C:\repos\factory-output\
 
 The first buildout of a session reserves an empty numbered project directory; continuations and later cycles reuse that session's project. Numbering continues after the highest existing project number, including after restarts; existing folders/files are never overwritten by allocation. Cancelled or failed projects stay in place, so numbers can have gaps. Do not delete a project folder while its run is active. Historical runs retain their recorded paths.
 
-Only generated projects belong here. Architecture drafts remain in `architecture-work`, approved handoffs in `specs`, and run logs/reviews in `.devr\runs` within this repository. Override the output root before starting the server if needed:
+Only generated projects belong here. Live session specifications remain in `.devr\sessions`, and run logs/reviews in `.devr\runs` within this repository. Optional standalone drafts and approved handoff exports can be written to `architecture-work` and `specs`; neither directory is required by the live workflow. Override the output root before starting the server if needed:
 
 ```powershell
 $env:MINIFAC_OUTPUT_ROOT = 'D:\factory-output'
@@ -67,7 +67,7 @@ Or start a new session from this repository:
 copilot --agent architecture-wingman
 ```
 
-The transparent source of truth is `agents\architecture-wingman\AGENT.md`. Its twelve `skills\<name>\SKILL.md` procedures cover drivers, quality attributes, domain boundaries, strategic value, alternatives, tradeoffs, assumptions, risks, decisions, modeling, fitness functions, and conformance. Its `references` contains methodology/pattern/tactic/quality guidance; its `schemas` defines architecture records. The shared factory contract lives in `shared\specifications.ts` with generated JSON Schemas under `shared\schemas`. `EXECUTION.md` documents the process, commands, artifact locations, and approval boundary.
+The transparent source of truth is `agents\architecture-wingman\AGENT.md`. Its twelve `skills\<name>\SKILL.md` procedures cover drivers, quality attributes, domain boundaries, strategic value, alternatives, tradeoffs, assumptions, risks, decisions, modeling, fitness functions, and conformance. Its `references` contains methodology/pattern/tactic/quality guidance; its `schemas` defines architecture records. The shared factory contract lives in `src\shared\specifications.ts` with generated JSON Schemas under `src\shared\schemas`. `EXECUTION.md` documents the process, commands, artifact locations, and approval boundary.
 
 The `.github\agents` profiles and `.github\skills` adapters make these files discoverable without user-level settings or plugin installation. Select individual skills by their slash-command names, such as `/analyze-architectural-tradeoffs`. If newly created files do not appear in the current session, start a new CLI session. `npm run agents:sync` discovers all roles under `agents`, generates their thin agent/skill adapters, and refreshes shared factory JSON Schemas; `npm run agents:sync -- --check` detects drift. See `agents\README.md` for adding roles and avoiding skill-name collisions.
 
@@ -132,6 +132,21 @@ npm run build
 npm run test:ui
 ```
 
-`agents` is the extensible catalog; `agents\architecture-wingman` owns its native role, canonical skills, references, record schemas, execution helpers and MCP guide. `scripts\sync-agents.ts` generates discovery adapters. `shared\specifications.ts` validates the shared handoff; `shared\specification-export.ts` renders documents. `scripts\factory-mcp.ts` handles native forms, and `server\sessions.ts` binds decisions to session/source state. `server\agents.ts` adapts bounded SDK workers; `server\orchestrator.ts` owns execution/review and termination criteria. `server\workspace.ts` implements project-only tools and validation commands. `src\session-app.tsx` is the read-only companion. Standard tests use deterministic workers and native MCP fixtures, so they do not consume Copilot credits.
+```text
+src\
+  client\       read-only React companion
+  server\       factory backend and bounded SDK workers
+  shared\       contracts, models and common helpers
+tests\
+  integration\  cross-component and external-process tests
+  e2e\          browser and optional live SDK smoke tests
+  fixtures\     shared test data and helpers
+agents\         canonical agent guidance and native role tooling
+scripts\        launchers and development tools
+```
+
+Unit tests use `*.test.ts` names beside the modules they exercise, including under `scripts` and `agents`. Cross-component tests live in root `tests\integration`; browser and live SDK checks live in `tests\e2e`. `npm test` runs both the unit and deterministic integration suites; `npm run test:unit` and `npm run test:integration` run either independently. Test files are not application entry points.
+
+`agents` holds canonical Markdown guidance for the CLI companion, SDK workers and specialist reviewers; `src\shared\agent-guidance.ts` loads templates and binds runtime context. See [the agent catalog](agents/README.md). `agents\architecture-wingman` owns its native role, canonical skills, references, record schemas, execution helpers and MCP guide. `scripts\sync-agents.ts` generates native discovery adapters. `src\shared\specifications.ts` validates the shared handoff; `src\shared\specification-export.ts` renders documents. `scripts\factory-mcp.ts` handles native forms, and `src\server\sessions.ts` binds decisions to session/source state. `src\server\agents.ts` adapts bounded SDK workers; `src\server\orchestrator.ts` owns execution/review and termination criteria. `src\server\workspace.ts` implements project-only tools and validation commands. `src\client\session-app.tsx` is the read-only companion. Standard tests use deterministic workers and native MCP fixtures, so they do not consume Copilot credits.
 
 UI smoke tests use installed Microsoft Edge on Windows; on other platforms, run `npx playwright install chromium` first. `npm run test:sdk` is an optional **live, credit-consuming** check of authentication and restricted custom tools. Set `MINIFAC_TEST_MODEL` to override its default model (`DEVR_TEST_MODEL` remains a fallback).

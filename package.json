@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx server/index.ts",
+    "dev": "tsx src/server/index.ts",
     "wave": "tsx scripts/wave.ts",
     "miniFac:install": "tsx scripts/install-miniFac.ts",
     "agents:sync": "tsx scripts/sync-agents.ts",
@@ -13,10 +13,12 @@
     "specs:validate": "tsx agents/architecture-wingman/scripts/specs.ts validate",
     "specs:export": "tsx agents/architecture-wingman/scripts/specs.ts export",
     "build": "tsc --noEmit && vite build",
-    "start": "tsx server/index.ts --production",
-    "test": "tsx --test tests/*.test.ts",
-    "test:ui": "tsx --test tests/session-ui.smoke.ts",
-    "test:sdk": "tsx --test tests/sdk.smoke.ts",
+    "start": "tsx src/server/index.ts --production",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "tsx --test \"{src,scripts,agents}/**/*.test.ts\"",
+    "test:integration": "tsx --test \"tests/integration/**/*.test.ts\"",
+    "test:ui": "tsx --test tests/e2e/session-ui.smoke.ts",
+    "test:sdk": "tsx --test tests/e2e/sdk.smoke.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

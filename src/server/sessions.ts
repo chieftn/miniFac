@@ -99,7 +99,7 @@ export class Sessions {
     const session = this.store.get(id);
     if (command.type === "request" && command.action.type === "cancel_build") {
       if (session.operation) throw new Error("A session operation is already running.");
-    } else if (command.type === "exchange" && command.consultation === undefined) {
+    } else if (command.type === "exchange" && command.consultation === undefined && command.cycleObjective === undefined) {
       if (session.operation) throw new Error("A session operation is already running.");
     } else this.requireIdle(session);
     session.operation = "copilot";
@@ -116,11 +116,14 @@ export class Sessions {
           session.stage = "generation";
           break;
         case "exchange": {
-          if (command.consultation !== undefined) {
+          if (command.consultation !== undefined || command.cycleObjective !== undefined) {
             this.requireSpecEditable(session);
             if (session.revisions.at(-1)?.approvedAt) throw new Error("Reopen architecture review before changing approved inputs.");
-            if (command.consultation !== session.notes && session.revisions.length) session.revisions.at(-1)!.stale = true;
-            session.notes = command.consultation;
+            const changed = command.consultation !== undefined && command.consultation !== session.notes ||
+              command.cycleObjective !== undefined && command.cycleObjective !== this.cycle(session).objective;
+            if (changed && session.revisions.length) session.revisions.at(-1)!.stale = true;
+            if (command.consultation !== undefined) session.notes = command.consultation;
+            if (command.cycleObjective !== undefined) this.cycle(session).objective = command.cycleObjective;
           }
           const author = session.stage === "kaizen" ? "kaizen" : ["consultation", "generation", "architecture_review"].includes(session.stage) ? "architect" : "copilot";
           session.messages.push(
@@ -309,7 +312,7 @@ export class Sessions {
     if (session.stage !== "kaizen") throw new Error("Enter Reflect before discussing or adopting improvements.");
   }
   private evidence(session: FactorySession) {
-    const content = `${session.notes}\n${session.messages.filter((message) => message.author === "human").map((message) => message.text).join("\n")}`;
+    const content = `Cycle ${this.cycle(session).number} objective: ${this.cycle(session).objective}\n${session.notes}\n${session.messages.filter((message) => message.author === "human").map((message) => message.text).join("\n")}`;
     return [{ id: "D1", label: `Session ${session.title}: supplied design and human discussion`, kind: "discussion" as const,
       sha256: createHash("sha256").update(content).digest("hex") }];
   }
@@ -347,7 +350,6 @@ export class Sessions {
           ...action, model: session.model, previousRunId: priorRunId,
         });
         session.projectPath = run.projectPath;
-        cycle.objective = action.objective;
         cycle.runIds.push(run.id);
         session.stage = "buildout";
         this.message(session, "human", `Authorized ${action.mode} buildout: ${action.objective}. Limits: ${action.maxRounds} repair round(s), ${action.maxMinutes} minute(s).`);

@@ -69,7 +69,7 @@ async function prepared(t: TestContext) {
 }
 async function build(f: Awaited<ReturnType<typeof prepared>>, mode = "manual") {
   const view = await confirmAction(f.sessions, f.view.id, {
-    type: "build", mode, maxRounds: 1, maxMinutes: 2, objective: "Implement approved behavior", executionConsent: true,
+    type: "build", mode, maxRounds: 1, maxMinutes: 2, objective: f.view.cycles.at(-1)!.objective, executionConsent: true,
     expectedRevision: f.view.projectRevision,
   });
   assert.ok(view.projectPath);
@@ -149,7 +149,7 @@ test("exhausted review returns from Run & Assess through a newly authorized boun
   const expectedRevision = view.projectRevision;
   await writeFile(path.join(projectPath!, "manual.txt"), "Keep this manual edit.");
   const action = { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 3, executionConsent: true,
-    objective: "Address the open validation review item; preserve manual edits.", expectedRevision };
+    objective: view.cycles[0].objective, repairFocus: "Address the open validation review item; preserve manual edits.", expectedRevision };
   await assert.rejects(confirmAction(f.sessions, view.id, action), /conflict|changed/i);
   view = await f.sessions.view(view.id);
   assert.equal(view.cycles[0].runIds.length, 1, "stale authorization cannot append a new run");
@@ -174,6 +174,38 @@ test("exhausted review returns from Run & Assess through a newly authorized boun
   assert.match(worker.prompt, /Validation omitted/);
   assert.match(worker.prompt, /Implement the agreed rejection behavior/);
   assert.match(worker.prompt, /historical evidence, not current passes/);
+  assert.match(worker.prompt, /Optional repair focus.*Address the open validation review item/);
+  assert.equal(view.cycles[0].objective, f.view.cycles[0].objective);
+  assert.equal(view.run!.execution!.objective, view.cycles[0].objective);
+  assert.equal(view.run!.execution!.repairFocus, action.repairFocus);
+});
+
+test("Frame and Specify establish a cycle objective; changing it invalidates a draft and approval freezes it", async (t) => {
+  const f = await fixture(t);
+  let view = await f.sessions.create({ title: "Working title" });
+  async function exchange(cycleObjective: string, consultation?: string) {
+    const state = await f.sessions.bridge(view.id);
+    return (await f.sessions.bridgeCommand(view.id, { type: "exchange", expectedVersion: state.version,
+      userMessage: cycleObjective, assistantMessage: "Recorded as the cycle goal, not execution consent.",
+      cycleObjective, ...(consultation ? { consultation } : {}) })).session;
+  }
+  view = await exchange("Deliver a greeting service.", "Build a bounded stateless greeting API.");
+  const frame = await f.sessions.bridge(view.id);
+  await f.sessions.bridgeCommand(view.id, { type: "begin_specification", expectedVersion: frame.version });
+  view = await exchange("Deliver a validated greeting API.");
+  assert.equal(view.stage, "generation");
+  assert.equal(view.notes, "Build a bounded stateless greeting API.");
+  assert.equal(view.cycles[0].objective, "Deliver a validated greeting API.");
+  view = await publishSpecification(f.sessions, view.id, sampleSpecification());
+  view = await exchange("Deliver a validated greeting API with explicit rejection responses.");
+  assert.equal(view.revisions.at(-1)!.stale, true);
+  await assert.rejects(confirmAction(f.sessions, view.id, { type: "approve_spec", revision: 1 }), /fresh/);
+  view = await publishSpecification(f.sessions, view.id, sampleSpecification());
+  view = await confirmAction(f.sessions, view.id, { type: "approve_spec", revision: 2 });
+  await assert.rejects(exchange("Replace the approved goal."), /Reopen/);
+  view = await f.sessions.view(view.id);
+  assert.equal(view.cycles[0].objective, "Deliver a validated greeting API with explicit rejection responses.");
+  assert.equal(view.run, undefined);
 });
 test("stopped runs have a same-contract return path, but running apps and assessed or reopened contracts do not", async (t) => {
   const f = await prepared(t);

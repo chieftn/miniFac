@@ -13,14 +13,15 @@ import { agentGuidance } from "../shared/agent-guidance.js";
 
 export type SessionBuildOptions = {
   model: string; maxRounds: number; mode: "manual" | "yolo"; maxMinutes: number;
-  objective: string; executionConsent: true; previousRunId?: string; expectedRevision?: string;
+  objective: string; repairFocus?: string; executionConsent: true; previousRunId?: string; expectedRevision?: string;
 };
 const sessionOptionsSchema = z.object({
   model: z.string().max(100),
   maxRounds: z.number().int().min(0).max(3),
   mode: z.enum(["manual", "yolo"]),
   maxMinutes: z.number().finite().positive().max(1440),
-  objective: z.string().trim().min(1).max(10000),
+  objective: z.string().trim().min(1).max(12000),
+  repairFocus: z.string().trim().min(1).max(12000).optional(),
   executionConsent: z.literal(true),
   previousRunId: z.string().min(1).optional(),
   expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -69,7 +70,7 @@ export class Orchestrator {
       status: "implementing", round: 0, events: [], checks: [], reviews: [],
       specification: pkg,
       continuationOf: options.previousRunId,
-      execution: { mode: options.mode, maxMinutes: options.maxMinutes, objective: options.objective },
+      execution: { mode: options.mode, maxMinutes: options.maxMinutes, objective: options.objective, repairFocus: options.repairFocus },
       executionConsent: true, approvedDesign: factoryDesign(pkg), approvalNotes: options.objective, approvedAt: now,
       architecture: {
         summary: spec.title,
@@ -270,6 +271,7 @@ export class Orchestrator {
           validation: JSON.stringify(previous.checks.slice(-3).map((check) => ({ ...check, output: check.output.slice(-6000) }))),
         }) : "",
         objective: run.execution.objective,
+        repairFocus: run.execution.repairFocus ?? "None specified; work toward the approved objective.",
       }),
     });
     signal.throwIfAborted();

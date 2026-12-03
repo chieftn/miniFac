@@ -84,7 +84,7 @@ export function createFactoryMcp(baseUrl: string, sessionId: string) {
     note: "Use applicable skill procedures selectively. Publish only when the human requests a specification; do not approve it.",
   }));
   server.registerTool("factory_record_exchange", {
-    description: "Record an actual human/Copilot discussion exchange in the live session; optionally replace consultation with its complete updated summary. Does not advance or approve stages. Record BEFORE proposing a human-gated action.",
+    description: "Record an actual human/Copilot discussion exchange; optionally update the complete consultation summary and cycleObjective during Frame/Specify or unapproved Review. Establish the first cycle objective from the human's desired outcome; later cycles inherit it from Reflect. Updating approved inputs requires reopening the contract. Does not advance or approve stages. Record BEFORE proposing a human-gated action.",
     inputSchema: bridgeCommandSchema.options[0].omit({ type: true }),
     annotations: { destructiveHint: false, openWorldHint: false },
   }, async (input) => writeResult({ ...input, type: "exchange" }));

@@ -1,14 +1,54 @@
-import { activeStatuses } from "./types.js";
+import { activeStatuses, blockingFindings, reviewers } from "./types.js";
 import { stageNames, type SessionView } from "./sessions.js";
 import { evidenceBinding } from "./process-evidence.js";
 
-export const workflowProtocol = 4;
+export const workflowProtocol = 5;
+type AlignmentHandoff = { runId: string; kind: "ready" | "needs_attention"; title: string; message: string };
+
+function alignmentHandoff(session: SessionView): AlignmentHandoff | undefined {
+  const run = session.run;
+  if (!run || session.operation || session.cycles.at(-1)?.assessment ||
+      !["buildout", "workbench_review"].includes(session.stage) || activeStatuses.includes(run.status)) return;
+  if (run.status === "completed") {
+    const round = run.reviews.at(-1);
+    const checks = run.checks.filter((check) => check.round === run.round);
+    const currentEvidence = !!session.projectRevision && !session.projectRevisionError &&
+      round?.round === run.round && round.observer === "agent" && round.projectRevision === session.projectRevision &&
+      reviewers.every((reviewer) => !!round.reports[reviewer]) && !blockingFindings(round.reports).length &&
+      ["npm install --ignore-scripts", "npm run test", "npm run build"].every((command) => checks.some((check) => check.command === command)) &&
+      checks.every((check) => check.exitCode === 0 && check.observer === "factory" && check.projectRevision === session.projectRevision);
+    if (currentEvidence && round) {
+      const advisories = Object.values(round.reports).flatMap((report) => report?.findings ?? []).length;
+      return { runId: run.id, kind: "ready", title: "Ready for your evaluation",
+        message: "Align complete: test and build checks passed; all four specialist reviews reported no blocking findings." +
+          (advisories ? ` ${advisories} advisory finding(s) remain visible.` : "") +
+          " Your turn: continue to Evaluate to review the findings and product, including hands-on assessment. No human acceptance has been recorded." };
+    }
+    return { runId: run.id, kind: "needs_attention", title: "Alignment evidence needs attention",
+      message: "The run is marked completed, but its full automated evidence is not verified against the current source. Inspect missing or historical checks and reviews before relying on that result." };
+  }
+  if (["blocked", "failed", "cancelled", "interrupted", "awaiting_remediation"].includes(run.status)) {
+    return { runId: run.id, kind: "needs_attention", title: "Align needs your attention",
+      message: `Automated alignment stopped (${run.status.replaceAll("_", " ")}), not a successful handoff. ${run.stopReason || run.error || "Inspect the preserved checks and review findings."}` };
+  }
+}
+
 export function workflowStatus(session: SessionView) {
   const revision = session.revisions.at(-1);
   const cycle = session.cycles.at(-1);
   const run = session.run;
   const runtime = session.runtimeEvidence?.at(-1);
   const correction = session.corrections?.at(-1);
+  const handoff = alignmentHandoff(session);
+  const decisionNotice = !session.operation && run?.status === "blocked" && !cycle?.assessment &&
+    ["buildout", "workbench_review", "run_assess"].includes(session.stage)
+    ? "AUTOMATED ATTEMPT STOPPED - HUMAN DECISION REQUIRED\n" +
+      `Reason: ${run.stopReason || run.error || "Inspect the preserved run evidence."}\n` +
+      `Recorded blocking findings: ${blockingFindings(run.reviews.findLast((round) => round.round === run.round)?.reports ?? {}).length}; ` +
+      `failed checks in this round: ${run.checks.filter((check) => check.round === run.round && check.exitCode !== 0).length}. ` +
+      `Repair passes used: ${run.round}/${run.maxRounds}.\n` +
+      "No automatic continuation, limit reset or human acceptance. Review findings and product in Evaluate, or explicitly authorize a NEW bounded Build/Align attempt."
+    : undefined;
   const choices: { id: string; label: string }[] = [];
   const add = (id: string, label: string) => choices.push({ id, label });
   let next = "";
@@ -21,14 +61,14 @@ export function workflowStatus(session: SessionView) {
   } else {
     switch (session.stage) {
       case "consultation": case "generation":
-        next = "Clarify the intended users, outcome, constraints and open questions in Copilot. Draft only when you request it.";
+        next = "Clarify the cycle objective, users, constraints and open questions. Draft only when requested.";
         add("discuss", "Continue consultation in chat");
         if (session.notes.trim()) add("draft", "Request a specification draft in this conversation");
         break;
       case "architecture_review":
         if (revision?.approvedAt) {
-          next = "The contract is approved, not execution. Choose build scope and limits, or reopen the contract.";
-          add("build", "Set build scope and execution limits");
+          next = "The cycle objective and contract are approved, not execution. Choose execution mode and limits, or reopen the contract.";
+          add("build", "Set execution mode and limits for the approved cycle objective");
           add("reopen_spec", "Reopen the approved contract");
         } else {
           next = revision?.stale ? "Inputs changed. Revise the draft before approval."
@@ -38,23 +78,26 @@ export function workflowStatus(session: SessionView) {
           add("discuss", "Discuss the draft or its open questions");
           add("draft", "Request a revised specification in chat");
           if (revision && !revision.stale && !revision.draft.specification.openQuestions.some((item) => item.blocking)) {
-            add("approve_spec", `Review and approve specification revision ${revision.number}`);
+            add("approve_spec", "Approve specification and continue to Build setup");
           }
         }
         break;
       case "buildout": case "workbench_review":
-        next = run?.stopReason || "Review recorded checks and specialist findings. Engine completion is not human acceptance.";
+        next = handoff?.message || run?.stopReason || "Review recorded checks and specialist findings. Engine completion is not human acceptance.";
         add("discuss", "Discuss the recorded findings");
-        if (run && !["awaiting_approval", ...activeStatuses].includes(run.status)) add("inspect_run", "Continue to Evaluate for human assessment");
+        if (run && !["awaiting_approval", ...activeStatuses].includes(run.status)) add("inspect_run", "Review findings and product in Evaluate (not acceptance)");
         if (revision?.approvedAt && !cycle?.assessment) add("reopen_spec", "Reopen the contract instead of changing it implicitly");
         break;
       case "run_assess":
-        next = "Exercise the actual project and record only commands and outcomes you observed. Starting a process is not proof of responsiveness.";
-        add("discuss", "Ask about running or assessing the project");
+        next = "Review the automated findings and the actual product against the approved contract. After hands-on execution, choose Accept result or Request changes and record your actual commands and observations. Factory-managed npm start is optional; execution in your own project shell counts.";
+        if (session.projectRevision) {
+          add("accept_result", "Accept result: record my hands-on evidence");
+          add("request_changes", "Request changes: record my hands-on evidence");
+        }
+        add("discuss", "Discuss the findings or product behavior");
         if (["interrupted", "stop_unconfirmed"].includes(session.application.status)) add("acknowledge_project_stopped", "Attest the interrupted/unconfirmed application was stopped externally");
         else if (["starting", "running", "stopping"].includes(session.application.status)) add("stop_project", "Stop the managed application and verify shutdown");
-        else if (session.projectRevision) add("start_project", "Review and authorize npm start on this host");
-        if (session.projectRevision) add("assess", "Record my actual execution evidence and assessment");
+        else if (session.projectRevision) add("start_project", "Optional: authorize factory-managed npm start on this host");
         break;
       case "kaizen": {
         next = "Discuss evidence and root causes, then request an improvement proposal. Adoption and another cycle are separate decisions.";
@@ -86,8 +129,10 @@ export function workflowStatus(session: SessionView) {
         next += " You can return to buildout for one explicitly scoped repair pass within this run's remaining limits.";
         if (stopped) add("remediate", "Return to buildout: scope a repair within remaining limits");
       } else if (["completed", "blocked", "failed", "cancelled", "interrupted"].includes(run.status)) {
-        next += " You can authorize another bounded buildout on this same project and approved contract. Prior run evidence stays historical; new scope and limits require confirmation.";
-        if (stopped) add("build", "Return to buildout: set new scope and limits on this project");
+        if (handoff?.kind !== "ready") next += " You can authorize another bounded buildout on this same project, cycle objective and approved contract. Prior run evidence stays historical; fresh limits and any optional repair focus require confirmation.";
+        if (stopped) add("build", run.status === "blocked"
+          ? "New Build/Align attempt: set fresh limits and optional repair focus"
+          : "Return to buildout: set new limits and optional repair focus");
       }
       if (!stopped) next += " Stop the application before returning to buildout.";
       if (session.stage === "run_assess" && stopped) add("reopen_spec", "Reopen the contract only if requirements must change");
@@ -104,11 +149,12 @@ export function workflowStatus(session: SessionView) {
   add("ask", "Ask a question in chat without changing stages");
   add("pause", "Pause here; leave the session and any active work unchanged");
   return {
-    stage: session.stage, stageName: stageNames[session.stage], cycle: cycle?.number,
+    stage: session.stage, stageName: stageNames[session.stage], cycle: cycle?.number, cycleObjective: cycle?.objective,
     operation: session.operation, engine: run?.status ?? "not_started",
     application: session.application.status, contractRevision: revision?.number, contractApproved: !!revision?.approvedAt,
     humanAssessment: cycle?.assessment?.outcome ?? "not_assessed",
     humanAssessmentBinding: cycle?.assessment && evidenceBinding(cycle.assessment.projectRevision, session.projectRevision),
+    handoff, decisionNotice,
     latestEvent: run?.events.at(-1), stopReason: run?.stopReason,
     latestCorrection: correction && { ...correction, binding: evidenceBinding(correction.afterRevision, session.projectRevision) },
     latestRuntimeEvidence: runtime && { ...runtime, binding: evidenceBinding(runtime.projectRevision, session.projectRevision),

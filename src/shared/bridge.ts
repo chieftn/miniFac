@@ -9,6 +9,7 @@ export const bridgeIntentSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("build"), mode: z.enum(["manual", "yolo"]),
     maxRounds: z.number().int().min(0).max(3), maxMinutes: z.number().int().min(1).max(60), objective: text,
+    repairFocus: text.optional(),
   }).strict(),
   z.object({ type: z.literal("remediate"), notes: text }).strict(),
   z.object({ type: z.literal("correct_documentation"), objective: text, files: documentationFilesSchema }).strict(),
@@ -33,6 +34,7 @@ export const bridgeCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("exchange"), expectedVersion: version,
     userMessage: text, assistantMessage: text,
     consultation: z.string().trim().min(1).max(20000).optional(),
+    cycleObjective: text.optional(),
   }).strict(),
   z.object({ type: z.literal("specification"), expectedVersion: version, specification: specificationSchema }).strict(),
   z.object({ type: z.literal("improvement"), expectedVersion: version, proposal: improvementSchema }).strict(),

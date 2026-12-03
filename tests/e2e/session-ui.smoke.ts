@@ -127,6 +127,51 @@ test("compact next-step guidance separates tool activity and exposes caveats thr
   assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
 });
+test("Align completion visibly hands current evidence to the human without accepting or advancing", async (t) => {
+  const { page, base, errors } = await browserFixture(t);
+  const view = session();
+  view.stage = "workbench_review";
+  view.projectRevision = "source-a";
+  view.run = {
+    id: "run", brief: "Fixture", model: "", maxRounds: 0, status: "reviewing", createdAt: view.createdAt,
+    updatedAt: view.updatedAt, projectPath: "fixture", round: 0, events: [],
+    checks: ["npm install --ignore-scripts", "npm run test", "npm run build"].map((command) =>
+      ({ command, exitCode: 0, output: "Passed", round: 0, at: view.updatedAt, observer: "factory" as const, projectRevision: "source-a" })),
+    reviews: [{ round: 0, observer: "agent", at: view.updatedAt, projectRevision: "source-a",
+      reports: Object.fromEntries(["security", "performance", "correctness", "maintainability"].map((reviewer) =>
+        [reviewer, { summary: "Inspected fixture", findings: [] }])) }],
+  };
+  const writes: string[] = [];
+  await page.route("**/api/**", (route) => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    return route.fulfill({ json: view });
+  });
+  await page.goto(`${base}/sessions?session=${view.id}`);
+  const status = page.getByRole("region", { name: "Current status", exact: true });
+  await status.getByRole("heading", { name: "Work in progress", exact: true }).waitFor();
+  assert.equal(await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).count(), 0);
+  view.run.status = "completed";
+  await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).waitFor();
+  assert.match((await status.textContent())!, /Align complete/);
+  assert.match((await status.textContent())!, /all four specialist reviews reported no blocking findings/);
+  assert.match((await status.textContent())!, /No human acceptance has been recorded/);
+  const nav = page.getByRole("navigation", { name: "Seven-stage workflow" });
+  assert.equal(await nav.getByRole("button", { name: /Align/ }).getAttribute("aria-current"), "step");
+  assert.equal(await nav.getByRole("button", { name: /Evaluate/ }).getAttribute("aria-current"), null);
+  await nav.getByRole("button", { name: /Frame/ }).click();
+  await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).waitFor();
+  view.projectRevision = "source-b";
+  await status.getByRole("heading", { name: "Alignment evidence needs attention", exact: true }).waitFor();
+  assert.doesNotMatch((await status.textContent())!, /Align complete/);
+  view.run.status = "blocked";
+  await status.getByRole("heading", { name: "Align needs your attention", exact: true }).waitFor();
+  assert.match((await status.textContent())!, /not a successful handoff/);
+  assert.equal(await page.locator("form, textarea, input, select").count(), 0);
+  assert.equal(view.cycles[0].assessment, undefined);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+
 test("the companion reports all stages and saved evidence without submitting or approving workflow actions", async (t) => {
   const { page, base, errors } = await browserFixture(t);
   const view = session();
@@ -157,9 +202,10 @@ test("the companion reports all stages and saved evidence without submitting or 
   assert.equal(await page.getByRole("banner").count(), 0);
   await page.locator(".session-heading").getByRole("link", { name: "miniFac", exact: true }).waitFor();
   assert.equal(await page.getByText(view.title, { exact: true }).count(), 1);
+  await page.locator(".session-heading").getByText(`Cycle objective: ${view.title}`, { exact: true }).waitFor();
   assert.equal(await nav.evaluate((element) => element.previousElementSibling?.classList.contains("session-heading")), true);
   view.cycles[0].objective = "Validate requests";
-  await page.getByText("Validate requests", { exact: true }).waitFor();
+  await page.locator(".session-heading").getByText("Cycle objective: Validate requests", { exact: true }).waitFor();
   await page.getByText("Build a bounded greeting service", { exact: true }).waitFor();
   assert.equal(await page.locator("form, textarea, input, select").count(), 0);
   assert.equal(await page.getByRole("button", { name: /approve|generate|save consultation|cancel build|start project|begin next cycle/i }).count(), 0);
@@ -174,6 +220,7 @@ test("the companion reports all stages and saved evidence without submitting or 
     await page.locator(`nav [aria-current="step"]`).filter({ hasText: stageNames[stage] }).waitFor();
     await page.getByRole("region", { name: "Session stage", exact: true }).getByRole("heading", { name: stageNames[stage], exact: true }).waitFor();
     assert.match((await context.textContent())!, stagePurposes[index]);
+    if (stage === "consultation" || stage === "generation") assert.match((await context.textContent())!, /cycle.?s? objective/);
     assert.equal(await page.locator("form, textarea, input, select").count(), 0);
   }
   view.messages.push({ at: view.updatedAt, author: "human", text: "My actual prompt answer" },
@@ -191,6 +238,16 @@ test("the companion reports all stages and saved evidence without submitting or 
   view.projectRevisionError = "Project is too large to inspect safely.";
   await page.getByRole("alert").getByText("Project is too large to inspect safely.", { exact: true }).waitFor();
   await page.getByText(/Application state is unknown after restart/).waitFor();
+  const evaluate = page.getByRole("region", { name: "Session stage", exact: true });
+  await evaluate.getByRole("heading", { name: "Your decision", exact: true }).waitFor();
+  assert.equal(await evaluate.getByText("Accept result", { exact: true }).count(), 1);
+  assert.equal(await evaluate.getByText("Request changes", { exact: true }).count(), 1);
+  assert.match((await evaluate.textContent())!, /Both require your actual hands-on commands and observations/);
+  assert.match((await evaluate.textContent())!, /Review both the automated findings and the actual product/);
+  assert.match((await evaluate.textContent())!, /Factory-managed startup is optional/);
+  const decision = (await evaluate.getByRole("heading", { name: "Your decision", exact: true }).boundingBox())!;
+  const output = (await evaluate.getByLabel("Application output").boundingBox())!;
+  assert.ok(decision.y < output.y, "the human decision is visible before potentially lengthy application logs");
   await page.getByText("Code browser · 1 files", { exact: true }).click();
   await page.getByRole("button", { name: "service.ts", exact: true }).click();
   await page.getByLabel("Source content").getByText("export const hello = 'world';", { exact: true }).waitFor();

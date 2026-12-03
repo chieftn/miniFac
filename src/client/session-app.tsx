@@ -15,12 +15,12 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 const readable = (value: string) => value.replaceAll("_", " ");
 const time = (value: string) => new Date(value).toLocaleString();
 const stageDescriptions: Record<SessionStage, string> = {
-  consultation: "Define the problem, intended users, desired outcome, and constraints through conversation. Capture confirmed inputs and unresolved questions before drafting a specification.",
-  generation: "Turn those inputs into a concrete, versioned specification covering requirements, architecture, contracts, and implementation tasks. A draft is not an approved contract or permission to build.",
+  consultation: "Define this cycle's objective from the desired outcome, problem, intended users, and constraints through conversation. Capture confirmed inputs and unresolved questions before drafting a specification.",
+  generation: "Turn the cycle objective into a concrete, versioned specification covering scope, acceptance criteria, architecture, contracts, and implementation tasks. Later cycles carry forward the objective agreed in Reflect. A draft is not an approved contract or permission to build.",
   architecture_review: "Examine and refine the complete specification, including its architecture, assumptions, and blocking questions. Your explicit approval establishes the contract; authorizing execution is a separate decision.",
   buildout: "Implement the approved contract within the scope and limits you explicitly authorize. Bounded workers change the project and record their work; requirements do not change implicitly.",
-  workbench_review: "Check the implementation against the approved contract using executed checks and independent security, performance, correctness, and maintainability reviews. Findings guide bounded repairs; engine completion is not human acceptance.",
-  run_assess: "Exercise the actual project and record the commands you ran and outcomes you personally observed. Decide whether to accept the result or request changes; passing automated checks alone does not make that decision.",
+  workbench_review: "Check the implementation against the approved contract using executed checks and independent security, performance, correctness, and maintainability reviews. Build and Align repeat within authorized repair and time limits. Exhaustion stops automation for a human decision; it is not success or permission to continue.",
+  run_assess: "Review the automated findings and the delivered product against the approved specification. Exercise the actual project and record the commands you ran and outcomes you personally observed. Then explicitly accept the result or request changes in Copilot. Factory-managed startup is optional if you exercised the project in your own shell.",
   kaizen: "Look back at both the result and how the work was done, in the spirit of kaizen. Discuss evidence and root causes, then propose small improvements to the specification or factory behavior. Adoption and another cycle each require your explicit decision.",
 };
 
@@ -80,7 +80,7 @@ function SessionPanel({ id }: { id: string }) {
   return <>
     <div className="session-anchor">
       <section className="session-heading">
-        <div><div className="session-identity"><a className="session-brand" href="/sessions">miniFac</a><span className="session-kicker">SESSION {id.slice(0, 8)} · CYCLE {cycle?.number ?? "—"}</span></div><h2>{view.title}</h2>{cycle?.objective && cycle.objective.trim() !== view.title.trim() && <p>{cycle.objective}</p>}</div>
+        <div><div className="session-identity"><a className="session-brand" href="/sessions">miniFac</a><span className="session-kicker">SESSION {id.slice(0, 8)} · CYCLE {cycle?.number ?? "—"}</span></div><h2>{view.title}</h2>{cycle?.objective && <p>Cycle objective: {cycle.objective}</p>}</div>
       </section>
       <nav className="session-stages" aria-label="Seven-stage workflow">{sessionStages.map((stage, index) =>
         <button key={stage} type="button" className={stage === tab ? "viewing" : ""} aria-current={view.stage === stage ? "step" : undefined} aria-pressed={tab === stage} onClick={() => setTab(stage)}>
@@ -93,7 +93,7 @@ function SessionPanel({ id }: { id: string }) {
     {(error || flow.error) && <div role="alert" className="session-error">{[error, flow.error].filter(Boolean).join("\n")}</div>}
     <section className="session-card session-copilot" aria-label="Current status">
       <div className="session-next-heading">
-        <h2>{view.operation || active ? "Work in progress" : "What's next"}</h2>
+        <h2>{flow.handoff?.title ?? (view.operation || active ? "Work in progress" : "What's next")}</h2>
         <HelpPopover label="Continue in Copilot">
           <p>In the connected CLI, ask <strong>“What’s next?”</strong>, <strong>“Ask”</strong>, <strong>“Status”</strong>, or <strong>“Cancel active work”</strong>. Copilot offers stage-specific prompts and exact confirmations.</p>
           <p>Dismissing a prompt does not approve an action or stop a worker. Explicit cancellation stops work without deleting this session.</p>
@@ -127,11 +127,16 @@ function SessionPanel({ id }: { id: string }) {
         <RunEvidence run={run} currentRevision={view.projectRevision} />
       </>}
       {tab === "run_assess" && <>
+        {cycle?.assessment ? <><h3>Human assessment: {readable(cycle.assessment.outcome)}</h3><pre>{cycle.assessment.commands}</pre><p>{cycle.assessment.observations}</p><small>Human attestation · {evidenceBinding(cycle.assessment.projectRevision, view.projectRevision)} · revision {cycle.assessment.projectRevision}</small></> : <>
+          <h3>Your decision</h3>
+          <p>Review both the automated findings and the actual product against the approved specification.</p>
+          <p>In Copilot, choose <strong>Accept result</strong> or <strong>Request changes</strong>. Both require your actual hands-on commands and observations, followed by explicit confirmation.</p>
+          <p>Factory-managed startup is optional. Execution in your own project shell counts; you do not need to launch the app again here.</p>
+        </>}
         <p>Application: <strong>{view.application.status}</strong>{view.application.exitCode !== undefined && ` · exit ${view.application.exitCode}`}. A process running is not proof of responsiveness.</p>
         {view.application.status === "interrupted" && <p className="session-warning">Application state is unknown after restart. Stop it externally and confirm that fact through Copilot; acknowledgement does not terminate a process.</p>}
         {run?.runInstructions && <pre>{run.runInstructions}</pre>}
         <pre className="session-log" aria-label="Application output">{view.application.output || "No application output recorded."}</pre>
-        {cycle?.assessment ? <><h3>Human assessment: {readable(cycle.assessment.outcome)}</h3><pre>{cycle.assessment.commands}</pre><p>{cycle.assessment.observations}</p><small>Human attestation · {evidenceBinding(cycle.assessment.projectRevision, view.projectRevision)} · revision {cycle.assessment.projectRevision}</small></> : <p>No human assessment recorded. Submit actual commands and observations through Copilot.</p>}
       </>}
       {tab === "kaizen" && <><p>Discuss evidence in Copilot before requesting an improvement draft. Proposals are not adopted guidance.</p>
         {view.improvements.map((item) => <article key={item.id} className="session-inset"><h3>{item.title}</h3><span>{item.target} · {item.status} · cycle {item.cycle}</span><h4>Evidence</h4><p>{item.evidence}</p><h4>Lesson</h4><p>{item.lesson}</p><h4>Guidance</h4><pre>{item.guidance}</pre></article>)}

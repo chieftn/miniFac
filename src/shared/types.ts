@@ -38,7 +38,7 @@ export type Run = {
   approvalNotes?: string;
   approvedAt?: string;
   executionConsent?: boolean;
-  execution?: { mode: "manual" | "yolo"; maxMinutes: number; objective: string };
+  execution?: { mode: "manual" | "yolo"; maxMinutes: number; objective: string; repairFocus?: string };
   continuationOf?: string;
   runInstructions?: string;
   snapshots?: { id: string; at: string; label: string; revision: string; directory: string }[];

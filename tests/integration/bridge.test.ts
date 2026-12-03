@@ -23,7 +23,7 @@ import { confirmAction, recordExchange } from "../fixtures/session-helpers.js";
 
 async function fixture(t: TestContext, options: {
   elicit?: (params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>;
-  pauseImplementation?: boolean; pauseDocumentation?: boolean;
+  pauseImplementation?: boolean; pauseDocumentation?: boolean; blockingReview?: boolean;
 } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "devr-bridge-"));
   const roles: string[] = [];
@@ -56,7 +56,11 @@ async function fixture(t: TestContext, options: {
       }
       assert.ok(["security", "performance", "correctness", "maintainability"].includes(request.role),
         "Conversational architecture and kaizen must not invoke separate SDK agents");
-      return request.schema.parse({ summary: "Fixture source inspected", findings: [] });
+      return request.schema.parse({ summary: "Fixture source inspected",
+        findings: options.blockingReview && request.role === "security" ? [{
+          severity: "high", title: "Fixture rejection case is missing", file: "service.cjs", line: 1,
+          evidence: "The deterministic fixture lacks a rejection handler.", recommendation: "Implement the approved rejection case.",
+        }] : [] });
     },
     async close() {},
   };
@@ -109,7 +113,8 @@ async function fixture(t: TestContext, options: {
   return { root, view, sessions, manager, roles, guidance, base, client, tool, state, confirm };
 }
 test("native MCP confirmations drive consultation, specification, gated buildout and collaborative kaizen", async (t) => {
-  const f = await fixture(t, { elicit: () => ({ action: "accept", content: { choice: "approve", authorize: true } }) });
+  const f = await fixture(t, { elicit: (params) => "requestedSchema" in params && params.requestedSchema.properties.mode
+    ? { action: "cancel" } : { action: "accept", content: { choice: "approve" } } });
   const tools = await f.client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === "factory_request_action"));
   assert.ok(!tools.tools.some((tool) => /execute|approve_action/.test(tool.name)));
@@ -121,8 +126,10 @@ test("native MCP confirmations drive consultation, specification, gated buildout
   let result = await f.tool("factory_record_exchange", {
     expectedVersion: live.version, userMessage: "Build a small validated greeting API.",
     assistantMessage: "We will use a stateless Node service; no database.", consultation: "Build a small validated greeting API. No database.",
+    cycleObjective: "Build a small validated greeting API.",
   });
   assert.equal((await f.sessions.view(f.view.id)).notes, "Build a small validated greeting API. No database.");
+  assert.equal((await f.sessions.view(f.view.id)).cycles[0].objective, "Build a small validated greeting API.");
   result = await f.tool("factory_begin_specification", { expectedVersion: result.version });
   assert.equal(result.stage, "generation");
   result = await f.tool("factory_publish_specification", { expectedVersion: result.version, specification: sampleSpecification() });
@@ -147,6 +154,7 @@ test("native MCP confirmations drive consultation, specification, gated buildout
   await f.manager.wait(built.run.id);
   live = await f.tool("factory_session");
   assert.equal(live.build.status, "completed");
+  assert.equal(live.cycle.objective, "Build a small validated greeting API.", "attempt instructions must not overwrite the cycle goal");
   assert.equal(live.cycle.assessment, undefined);
   assert.equal(live.stage, "workbench_review");
   assert.equal(Object.keys(live.build.reviews[0].reports).length, 4);
@@ -251,48 +259,313 @@ test("Wave's generated MCP configuration starts an actual stdio bridge without a
   await assert.rejects(f.tool("factory_run_evidence", { runId: "11223344-1122-4122-8122-112233445566" }), /belonging/);
 });
 
-async function draftFor(f: Awaited<ReturnType<typeof fixture>>) {
+async function publishDraftFor(f: Awaited<ReturnType<typeof fixture>>) {
   let live = await f.tool("factory_session");
   await f.tool("factory_record_exchange", { expectedVersion: live.version, userMessage: "A bounded greeting service",
-    assistantMessage: "We will draft only.", consultation: "A bounded greeting service" });
+    assistantMessage: "We will draft only.", consultation: "A bounded greeting service", cycleObjective: "A bounded greeting service" });
   live = await f.tool("factory_session");
   await f.tool("factory_publish_specification", { expectedVersion: live.version, specification: sampleSpecification() });
-  live = await f.tool("factory_session");
+  return f.tool("factory_session");
+}
+
+async function draftFor(f: Awaited<ReturnType<typeof fixture>>) {
+  const live = await publishDraftFor(f);
   await f.tool("factory_request_action", { expectedVersion: live.version, reason: "Review this exact draft", action: { type: "approve_spec", revision: 1 } });
   return (await f.state()).session.copilot!.requests.at(-1)!;
 }
 
-test("native defaults and an unchecked authorization box cannot approve the selected action", async (t) => {
+test("Review approves the specification once and opens Build setup without authorizing execution", async (t) => {
+  const prompts: ElicitRequest["params"][] = [];
+  const f = await fixture(t, { elicit: (params) => {
+    prompts.push(params);
+    return prompts.length === 1 ? { action: "accept", content: { choice: "approve_spec" } } : { action: "cancel" };
+  } });
+  const live = await publishDraftFor(f);
+  const outcome = await f.tool("factory_workflow");
+  assert.equal(outcome.outcome, "approved");
+  assert.equal(prompts.length, 2);
+  assert.equal(outcome.nextAction.outcome, "pause");
+  assert.match(outcome.instruction, /setup paused/i);
+  assert.ok(prompts[1].mode !== "url");
+  assert.deepEqual(prompts[1].requestedSchema.required, ["mode", "maxRounds", "maxMinutes"]);
+  assert.equal(prompts[1].requestedSchema.properties.objective, undefined);
+  assert.equal(prompts[1].requestedSchema.properties.repairFocus, undefined);
+  assert.match(prompts[1].message, /Cycle 1 objective.*A bounded greeting service/);
+  const prompt = prompts[0];
+  assert.ok(prompt.mode !== "url");
+  assert.ok(prompt.message.includes(JSON.stringify(sampleSpecification())));
+  assert.ok(prompt.message.includes(live.version));
+  assert.match(prompt.message, /Cycle 1 objective: A bounded greeting service/);
+  assert.match(prompt.message, /does not authorize.*build/i);
+  assert.deepEqual(Object.keys(prompt.requestedSchema.properties), ["choice"]);
+  const choice = prompt.requestedSchema.properties.choice;
+  assert.equal(choice.default, "pause");
+  assert.ok("enum" in choice && ["approve_spec", "discuss", "draft", "ask", "pause"].every((item) => choice.enum.includes(item)));
+  const state = await f.state();
+  assert.ok(state.session.revisions[0].approvedAt);
+  assert.equal(state.session.stage, "architecture_review");
+  assert.equal(state.session.projectPath, undefined);
+  assert.equal(state.session.run, undefined);
+  assert.equal(state.session.copilot!.requests.at(-1)!.status, "approved");
+  assert.deepEqual(f.roles, []);
+});
+
+for (const route of ["workflow", "saved request", "request picker"] as const) {
+  test(`${route} specification approval goes directly to Build settings and still needs execution consent`, async (t) => {
+    const prompts: ElicitRequest["params"][] = [];
+    const answers: ElicitResult[] = [];
+    const f = await fixture(t, { elicit: (params) => {
+      prompts.push(params);
+      assert.ok(answers.length, "Unexpected extra prompt");
+      assert.deepEqual(f.roles, [], "no worker starts before the build confirmation");
+      return answers.shift()!;
+    } });
+    let request: Awaited<ReturnType<typeof draftFor>> | undefined;
+    if (route === "workflow") await publishDraftFor(f);
+    else request = await draftFor(f);
+    if (route === "request picker") {
+      answers.push({ action: "accept", content: { choice: "review_request" } },
+        { action: "accept", content: { requestId: request!.id } });
+    }
+    answers.push({ action: "accept", content: { choice: route === "workflow" ? "approve_spec" : "approve" } },
+      { action: "accept", content: { mode: "manual", maxRounds: 0, maxMinutes: 2 } },
+      { action: "accept", content: { choice: "pause" } });
+    const result = await f.tool(route === "saved request" ? "factory_confirm_action" : "factory_workflow",
+      route === "saved request" ? { requestId: request!.id } : {});
+    assert.equal(result.outcome, "approved");
+    assert.equal(result.nextAction.outcome, "pause");
+    assert.equal(prompts.length, route === "request picker" ? 5 : 3);
+    const details = prompts.at(-2)!;
+    assert.ok(details.mode !== "url");
+    assert.deepEqual(details.requestedSchema.required, ["mode", "maxRounds", "maxMinutes"]);
+    assert.equal(details.requestedSchema.properties.objective, undefined);
+    assert.match(prompts.at(-1)!.message, /HOST EXECUTION/);
+    let state = await f.state();
+    assert.ok(state.session.revisions[0].approvedAt);
+    assert.equal(state.session.run, undefined);
+    const build = state.session.copilot!.requests.at(-1)!;
+    assert.deepEqual(build.action, { type: "build", objective: "A bounded greeting service", mode: "manual", maxRounds: 0, maxMinutes: 2 });
+    assert.equal(build.status, "pending");
+    answers.push({ action: "accept", content: { choice: "approve" } });
+    await f.tool("factory_confirm_action", { requestId: build.id });
+    state = await f.state();
+    assert.ok(state.session.run);
+    await f.manager.wait(state.session.run.id);
+    assert.equal((await f.state()).session.run!.status, "completed");
+    assert.equal(answers.length, 0);
+  });
+}
+
+test("Reflect supplies the next cycle objective and its first Build inherits it without a repair-focus prompt", async (t) => {
+  const answers: ElicitResult[] = [];
+  const prompts: ElicitRequest["params"][] = [];
+  const f = await fixture(t, { elicit: (params) => {
+    prompts.push(params);
+    assert.ok(answers.length, "Unexpected extra prompt");
+    return answers.shift()!;
+  } });
+  const request = await draftFor(f);
+  answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
+  await f.confirm(request.id);
+  const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+    objective: "A bounded greeting service" });
+  await f.manager.wait(started.run!.id);
+  await confirmAction(f.sessions, f.view.id, { type: "inspect_run" });
+  await confirmAction(f.sessions, f.view.id, { type: "assess", commands: "Deterministic fixture external exercise",
+    observations: "The human wants clearer rejection responses.", outcome: "changes_requested" });
+  await recordExchange(f.sessions, f.view.id, "Make the rejection responses clearer next cycle.",
+    "Keep the endpoint and approved boundaries; specify the error response precisely.");
+  const firstCycle = structuredClone((await f.state()).session.cycles[0]);
+  const objective = "Clarify the agreed malformed-request rejection responses.";
+  answers.push({ action: "accept", content: { choice: "next_cycle" } },
+    { action: "accept", content: { objective } }, { action: "accept", content: { choice: "approve" } });
+  await f.tool("factory_workflow");
+  let live = await f.tool("factory_session");
+  assert.equal(live.cycle.objective, objective);
+  const specification = sampleSpecification();
+  specification.requirements[0].acceptanceCriteria.push("Malformed requests return a JSON error explaining the invalid value.");
+  await f.tool("factory_publish_specification", { expectedVersion: live.version, specification });
+  prompts.length = 0;
+  answers.push({ action: "accept", content: { choice: "approve_spec" } },
+    { action: "accept", content: { mode: "manual", maxRounds: 0, maxMinutes: 2 } },
+    { action: "accept", content: { choice: "approve" } });
+  const approved = await f.tool("factory_workflow");
+  assert.equal(approved.nextAction.outcome, "approved");
+  assert.equal(prompts.length, 3);
+  const settings = prompts[1];
+  assert.ok(settings.mode !== "url");
+  assert.ok(settings.message.includes(objective));
+  assert.equal(settings.requestedSchema.properties.objective, undefined);
+  assert.equal(settings.requestedSchema.properties.repairFocus, undefined, "a new cycle is not a retry even on an existing project");
+  live = await f.tool("factory_session");
+  await f.manager.wait(live.build.id);
+  const state = await f.state();
+  assert.equal(state.session.run!.execution!.objective, objective);
+  assert.equal(state.session.cycles[1].objective, objective);
+  assert.equal(state.session.cycles[0].objective, firstCycle.objective);
+  assert.deepEqual(state.session.cycles[0].runIds, firstCycle.runIds);
+  assert.deepEqual(state.session.cycles[0].assessment, firstCycle.assessment);
+  assert.equal(answers.length, 0);
+});
+
+test("changes during automatic Build setup preserve specification approval without authorizing stale execution", async (t) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(t, { elicit: async (params): Promise<ElicitResult> => {
+    assert.ok(params.mode !== "url");
+    if (!params.requestedSchema.properties.mode) return { action: "accept", content: { choice: "approve_spec" } };
+    const state = await f.state();
+    await f.sessions.bridgeCommand(f.view.id, {
+      type: "exchange", expectedVersion: state.version, userMessage: "Discuss the execution limits first.",
+      assistantMessage: "The build proposal needs to use the current discussion.",
+    });
+    return { action: "accept", content: { mode: "manual", maxRounds: 0, maxMinutes: 2 } };
+  } });
+  await publishDraftFor(f);
+  await assert.rejects(f.tool("factory_workflow"), /Specification revision 1 is approved.*Session changed/);
+  const state = await f.state();
+  assert.ok(state.session.revisions[0].approvedAt);
+  assert.equal(state.session.run, undefined);
+  assert.deepEqual(state.session.copilot!.requests.map((item) => item.status), ["approved"]);
+  assert.deepEqual(f.roles, []);
+});
+
+test("combined Review approval preserves non-approval choices without a second authorization field", async (t) => {
+  let answer: ElicitResult = { action: "cancel" };
+  let prompts = 0;
+  const f = await fixture(t, { elicit: () => { prompts++; return answer; } });
+  await publishDraftFor(f);
+  const cases: { answer: ElicitResult; outcome: string }[] = [
+    ...["pause", "ask", "discuss", "draft"].map((choice) => ({
+      answer: { action: "accept" as const, content: { choice } }, outcome: choice,
+    })),
+    { answer: { action: "decline" }, outcome: "pause" },
+    { answer: { action: "cancel" }, outcome: "pause" },
+  ];
+  for (const [index, item] of cases.entries()) {
+    answer = item.answer;
+    assert.equal((await f.tool("factory_workflow")).outcome, item.outcome);
+    assert.equal(prompts, index + 1);
+    const state = await f.state();
+    assert.equal(state.session.revisions[0].approvedAt, undefined);
+    assert.equal(state.session.copilot?.requests.length ?? 0, 0);
+    assert.equal(state.session.projectPath, undefined);
+  }
+  assert.deepEqual(f.roles, []);
+});
+
+test("Review cannot approve a specification whose inputs changed while its combined form was open", async (t) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(t, { elicit: async () => {
+    const state = await f.state();
+    await f.sessions.bridgeCommand(f.view.id, {
+      type: "exchange", expectedVersion: state.version, userMessage: "Change the agreed scope.",
+      assistantMessage: "The draft must be revised.", consultation: "Changed greeting service requirements",
+    });
+    return { action: "accept", content: { choice: "approve_spec" } };
+  } });
+  await publishDraftFor(f);
+  await assert.rejects(f.tool("factory_workflow"), /changed|stale|fresh|version/i);
+  const state = await f.state();
+  assert.equal(state.session.revisions[0].approvedAt, undefined);
+  assert.equal(state.session.revisions[0].stale, true);
+  assert.equal(state.session.projectPath, undefined);
+  assert.deepEqual(f.roles, []);
+});
+
+test("native confirmation uses a single explicit Approve choice and defaults to Pause", async (t) => {
   let answer: ElicitResult = { action: "accept", content: { choice: "pause" } };
   const prompts: ElicitRequest["params"][] = [];
   const f = await fixture(t, { elicit: (params) => {
     prompts.push(params);
     assert.ok(params.mode !== "url");
+    if (params.requestedSchema.properties.mode) return { action: "cancel" };
     const choice = params.requestedSchema.properties.choice;
     assert.equal(choice.default, "pause");
     if ("enum" in choice) assert.equal(choice.enum[0], "pause");
-    if (params.requestedSchema.properties.authorize) assert.equal(params.requestedSchema.properties.authorize.default, false);
+    assert.deepEqual(Object.keys(params.requestedSchema.properties), ["choice"]);
+    assert.doesNotMatch(params.message, /checkbox|authorization box|authorization unchecked/i);
     return answer;
   } });
   const request = await draftFor(f);
   assert.equal((await f.tool("factory_workflow")).outcome, "pause");
   assert.match(prompts[0].message, /Suggested next step \(not preselected\)/);
-  const contents: NonNullable<ElicitResult["content"]>[] = [{ choice: "approve" }, { choice: "approve", authorize: false }, { choice: "pause", authorize: true }];
-  for (const content of contents) {
-    answer = { action: "accept", content };
-    assert.equal((await f.tool("factory_confirm_action", { requestId: request.id })).outcome, "pause");
-    assert.equal((await f.state()).session.copilot!.requests.at(-1)!.status, "pending");
-    assert.equal((await f.state()).session.revisions[0].approvedAt, undefined);
-  }
+  assert.equal((await f.tool("factory_confirm_action", { requestId: request.id })).outcome, "pause");
+  assert.equal((await f.state()).session.copilot!.requests.at(-1)!.status, "pending");
+  assert.equal((await f.state()).session.revisions[0].approvedAt, undefined);
   assert.match(prompts.at(-1)!.message, /Selected action \(not yet authorized\)/);
-  answer = { action: "accept", content: { choice: "approve", authorize: true } };
+  answer = { action: "accept", content: { choice: "approve" } };
   assert.equal((await f.tool("factory_confirm_action", { requestId: request.id })).outcome, "approved");
 });
+for (const [choice, outcome] of [["accept_result", "accepted"], ["request_changes", "changes_requested"]] as const) {
+  test(`Evaluate exposes ${choice} without managed startup and still requires evidence and confirmation`, async (t) => {
+    const answers: ElicitResult[] = [];
+    const prompts: ElicitRequest["params"][] = [];
+    const f = await fixture(t, { elicit: (params) => {
+      prompts.push(params);
+      assert.ok(answers.length, "Unexpected extra prompt");
+      return answers.shift()!;
+    } });
+    const request = await draftFor(f);
+    answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
+    await f.confirm(request.id);
+    const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+      objective: "Build the approved fixture", executionConsent: true });
+    await f.manager.wait(started.run!.id);
+    const completed = await f.tool("factory_workflow", { mode: "status" });
+    assert.equal(completed.continueMonitoring, false);
+    assert.equal(completed.workflow.handoff.kind, "ready");
+    assert.match(completed.instruction, /Report the handoff title and message now/);
+    assert.equal((await f.state()).session.cycles[0].assessment, undefined, "reporting a handoff must not accept the result");
+    await confirmAction(f.sessions, f.view.id, { type: "inspect_run" });
+    const before = await f.sessions.view(f.view.id);
+    const originalRoles = [...f.roles];
+    prompts.length = 0;
+    answers.push({ action: "accept", content: { choice } }, { action: "cancel" });
+    assert.equal((await f.tool("factory_workflow")).outcome, "pause");
+    const menu = prompts[0];
+    const details = prompts[1];
+    assert.ok(menu.mode !== "url" && details.mode !== "url");
+    const selection = menu.requestedSchema.properties.choice;
+    assert.ok("enum" in selection && selection.enum);
+    assert.deepEqual(selection.enum.slice(0, 3), ["pause", "accept_result", "request_changes"]);
+    assert.match(menu.message, /Factory-managed npm start is optional/);
+    assert.deepEqual(details.requestedSchema.required, ["commands", "observations"]);
+    const commandField = details.requestedSchema.properties.commands;
+    const observationField = details.requestedSchema.properties.observations;
+    assert.ok(commandField.type === "string" && observationField.type === "string");
+    assert.ok("minLength" in commandField && "minLength" in observationField);
+    assert.equal(commandField.minLength, 1);
+    assert.equal(observationField.minLength, 1);
+    assert.equal(details.requestedSchema.properties.outcome, undefined, "the menu selection fixes the outcome");
+    assert.equal((await f.state()).session.cycles[0].assessment, undefined);
+    assert.equal((await f.state()).session.copilot!.requests.at(-1)!.action.type, "inspect_run", "dismissing evidence collection must not propose an assessment");
+    const commands = "Deterministic fixture: human-attested execution in the external project shell";
+    const observations = "Deterministic fixture: the human exercised the project and supplied these observations.";
+    answers.push({ action: "accept", content: { choice } },
+      { action: "accept", content: { commands, observations } },
+      { action: "accept", content: { choice: "pause" } });
+    assert.equal((await f.tool("factory_workflow")).outcome, "pause");
+    const pending = (await f.state()).session.copilot!.requests.at(-1)!;
+    assert.deepEqual(pending.action, { type: "assess", commands, observations, outcome });
+    assert.equal((await f.state()).session.cycles[0].assessment, undefined, "choosing an outcome and supplying evidence does not grant confirmation");
+    answers.push({ action: "accept", content: { choice: "approve" } });
+    await f.confirm(pending.id);
+    const after = await f.sessions.view(f.view.id);
+    assert.equal(after.stage, "kaizen");
+    assert.equal(after.cycles[0].assessment!.outcome, outcome);
+    assert.equal(after.cycles[0].assessment!.commands, commands);
+    assert.equal(after.cycles[0].assessment!.projectRevision, before.projectRevision);
+    assert.equal(after.application.status, "stopped", "factory-managed startup is not an assessment prerequisite");
+    assert.deepEqual(f.roles, originalRoles, "assessment must not launch workers");
+    assert.equal(answers.length, 0);
+  });
+}
+
 test("native workflow scopes and confirms a completed-run correction without rebuilding or refreshing old reviews", async (t) => {
   const answers: ElicitResult[] = [];
   const f = await fixture(t, { elicit: () => { assert.ok(answers.length); return answers.shift()!; } });
   const request = await draftFor(f);
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
   await f.confirm(request.id);
   const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
     objective: "Build the approved fixture", executionConsent: true });
@@ -301,13 +574,13 @@ test("native workflow scopes and confirms a completed-run correction without reb
   const original = JSON.stringify(before.run);
   answers.push({ action: "accept", content: { choice: "correct_documentation" } },
     { action: "accept", content: { objective: "Correct only the fixture README.", files: "README.md" } },
-    { action: "accept", content: { choice: "approve", authorize: false } });
+    { action: "accept", content: { choice: "pause" } });
   assert.equal((await f.tool("factory_workflow")).outcome, "pause");
   assert.ok(!f.roles.includes("documentation-correction"));
   const pending = (await f.state()).session.copilot!.requests.at(-1)!;
   assert.equal(pending.projectRevision, before.projectRevision);
   assert.deepEqual(pending.action, { type: "correct_documentation", objective: "Correct only the fixture README.", files: ["README.md"] });
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  answers.push({ action: "accept", content: { choice: "approve" } });
   assert.equal((await f.tool("factory_confirm_action", { requestId: pending.id })).outcome, "approved");
   for (let i = 0; i < 500 && f.sessions.busy; i++) await delay(10);
   const after = await f.tool("factory_session");
@@ -318,18 +591,90 @@ test("native workflow scopes and confirms a completed-run correction without reb
   assert.equal(f.roles.filter((role) => role === "implementation").length, 1);
   assert.equal(answers.length, 0);
 });
+test("exhausted Build/Align leads every native decision with the stop and never silently extends limits", async (t) => {
+  const answers: ElicitResult[] = [];
+  const prompts: ElicitRequest["params"][] = [];
+  const f = await fixture(t, { blockingReview: true, elicit: (params) => {
+    prompts.push(params);
+    assert.ok(answers.length, "Unexpected extra prompt");
+    return answers.shift()!;
+  } });
+  const request = await draftFor(f);
+  answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
+  await f.confirm(request.id);
+  const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+    objective: "Build the approved fixture", executionConsent: true });
+  await f.manager.wait(started.run!.id);
+  const before = await f.sessions.view(f.view.id);
+  const original = JSON.stringify(before.run);
+  assert.equal(before.run!.status, "blocked");
+  assert.equal(before.run!.round, before.run!.maxRounds);
+  prompts.length = 0;
+  answers.push({ action: "accept", content: { choice: "pause" } });
+  assert.equal((await f.tool("factory_workflow")).outcome, "pause");
+  const menu = prompts[0];
+  assert.match(menu.message, /^AUTOMATED ATTEMPT STOPPED - HUMAN DECISION REQUIRED/);
+  assert.match(menu.message, /Remediation limit reached/);
+  assert.match(menu.message, /Recorded blocking findings: 1; failed checks in this round: 0/);
+  assert.match(menu.message, /Repair passes used: 0\/0/);
+  assert.ok(menu.mode !== "url");
+  const choices = menu.requestedSchema.properties.choice;
+  assert.ok("enum" in choices && choices.enum && "enumNames" in choices && choices.enumNames);
+  assert.equal(choices.default, "pause");
+  assert.ok(!choices.enum.includes("remediate"), "an exhausted run has no remaining repair pass");
+  assert.match(choices.enumNames[choices.enum.indexOf("inspect_run")], /findings and product.*not acceptance/);
+  assert.match(choices.enumNames[choices.enum.indexOf("build")], /NEW|New/);
+  answers.push({ action: "accept", content: { choice: "build" } }, { action: "cancel" });
+  assert.equal((await f.tool("factory_workflow")).outcome, "pause");
+  assert.match(prompts.at(-1)!.message, /^AUTOMATED ATTEMPT STOPPED/);
+  assert.match(prompts.at(-1)!.message, /NEW ATTEMPT: keep this objective and choose fresh repair and time limits/);
+  const retrySettings = prompts.at(-1)!;
+  assert.ok(retrySettings.mode !== "url");
+  assert.deepEqual(retrySettings.requestedSchema.required, ["mode", "maxRounds", "maxMinutes"]);
+  assert.equal(retrySettings.requestedSchema.properties.objective, undefined);
+  assert.ok(retrySettings.requestedSchema.properties.repairFocus);
+  assert.equal((await f.state()).session.cycles[0].runIds.length, 1);
+  answers.push({ action: "accept", content: { choice: "build" } },
+    { action: "accept", content: { repairFocus: "Address the recorded rejection finding.", mode: "manual", maxRounds: 1, maxMinutes: 4 } },
+    { action: "accept", content: { choice: "pause" } });
+  assert.equal((await f.tool("factory_workflow")).outcome, "pause");
+  assert.match(prompts.at(-1)!.message, /^AUTOMATED ATTEMPT STOPPED/);
+  assert.match(prompts.at(-1)!.message, /CONTINUATION: this authorizes a NEW bounded run/);
+  let state = await f.state();
+  assert.equal(state.session.run!.id, before.run!.id);
+  assert.equal(state.session.cycles[0].assessment, undefined);
+  const pending = state.session.copilot!.requests.at(-1)!;
+  assert.deepEqual(pending.action, { type: "build", objective: "A bounded greeting service", repairFocus: "Address the recorded rejection finding.",
+    mode: "manual", maxRounds: 1, maxMinutes: 4 });
+  answers.push({ action: "accept", content: { choice: "approve" } });
+  await f.confirm(pending.id);
+  state = await f.state();
+  await f.manager.wait(state.session.run!.id);
+  state = await f.state();
+  assert.notEqual(state.session.run!.id, before.run!.id);
+  assert.equal(state.session.run!.continuationOf, before.run!.id);
+  assert.equal(state.session.run!.maxRounds, 1);
+  assert.equal(state.session.run!.execution!.maxMinutes, 4);
+  assert.equal(state.session.run!.execution!.repairFocus, "Address the recorded rejection finding.");
+  assert.equal(state.session.cycles[0].objective, "A bounded greeting service");
+  assert.equal(state.session.projectPath, before.projectPath);
+  assert.equal(state.session.cycles[0].assessment, undefined);
+  assert.equal(JSON.stringify(f.manager.store.get(before.run!.id)), original);
+  assert.equal(answers.length, 0);
+});
+
 test("native Run & Assess can authorize a fresh bounded continuation without reopening the contract", async (t) => {
   const answers: ElicitResult[] = [];
   const f = await fixture(t, { elicit: () => { assert.ok(answers.length); return answers.shift()!; } });
   const request = await draftFor(f);
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
   await f.confirm(request.id);
   const started = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
     objective: "Build the approved fixture", executionConsent: true });
   await f.manager.wait(started.run!.id);
   const before = await confirmAction(f.sessions, f.view.id, { type: "inspect_run" });
   answers.push({ action: "accept", content: { choice: "build" } },
-    { action: "accept", content: { objective: "Resolve review feedback against the approved contract.", mode: "manual", maxRounds: 1, maxMinutes: 4 } },
+    { action: "accept", content: { repairFocus: "", mode: "manual", maxRounds: 1, maxMinutes: 4 } },
     { action: "accept", content: { choice: "pause" } });
   assert.equal((await f.tool("factory_workflow")).outcome, "pause");
   let state = await f.state();
@@ -337,7 +682,9 @@ test("native Run & Assess can authorize a fresh bounded continuation without reo
   const pending = state.session.copilot!.requests.at(-1)!;
   assert.equal(pending.projectRevision, before.projectRevision);
   assert.equal(pending.action.type, "build");
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  assert.equal(pending.action.type === "build" && pending.action.objective, "A bounded greeting service");
+  assert.ok(!("repairFocus" in pending.action), "a blank optional focus keeps the approved cycle objective alone");
+  answers.push({ action: "accept", content: { choice: "approve" } });
   await f.tool("factory_confirm_action", { requestId: pending.id });
   state = await f.state();
   assert.notEqual(state.session.run!.id, before.run!.id);
@@ -382,7 +729,7 @@ test("native confirmation fails closed without elicitation, with fabricated appr
   let mutate = async () => {};
   const f = await fixture(t, { elicit: async () => {
     await mutate();
-    return { action: "accept", content: { choice: "approve", authorize: true } };
+    return { action: "accept", content: { choice: "approve" } };
   } });
   const request = await draftFor(f);
   mutate = async () => { await recordExchange(f.sessions, f.view.id, "Changed while the prompt was open", "The draft is now stale.", "Changed while the prompt was open"); };
@@ -413,7 +760,7 @@ test("expired requests remain rejectable and interrupting a confirmation cannot 
   await promptShown;
   controller.abort();
   await waiting;
-  release({ action: "accept", content: { choice: "approve", authorize: true } });
+  release({ action: "accept", content: { choice: "approve" } });
   await delay(50);
   assert.equal((await f.state()).session.revisions[0].approvedAt, undefined);
   assert.equal((await f.state()).session.copilot!.requests[0].status, "pending");
@@ -430,21 +777,26 @@ test("guided stage prompts collect human build limits and keep Ask separate from
     return answers.shift()!;
   } });
   const request = await draftFor(f);
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  answers.push({ action: "accept", content: { choice: "approve" } }, { action: "cancel" });
   await f.tool("factory_confirm_action", { requestId: request.id });
   answers.push({ action: "accept", content: { choice: "build" } },
-    { action: "accept", content: { objective: "Only the agreed greeting API", mode: "manual", maxRounds: 0, maxMinutes: 2 } },
+    { action: "accept", content: { mode: "manual", maxRounds: 0, maxMinutes: 2 } },
     { action: "cancel" });
   const paused = await f.tool("factory_workflow", {});
   assert.equal(paused.outcome, "pause");
   assert.equal((await f.state()).session.run, undefined);
   const buildRequest = (await f.state()).session.copilot!.requests.at(-1)!;
-  assert.deepEqual(buildRequest.action, { type: "build", objective: "Only the agreed greeting API", mode: "manual", maxRounds: 0, maxMinutes: 2 });
-  answers.push({ action: "accept", content: { choice: "approve", authorize: true } });
+  assert.deepEqual(buildRequest.action, { type: "build", objective: "A bounded greeting service", mode: "manual", maxRounds: 0, maxMinutes: 2 });
+  answers.push({ action: "accept", content: { choice: "approve" } });
   await f.tool("factory_confirm_action", { requestId: buildRequest.id });
   for (let i = 0; i < 100 && !f.roles.includes("implementation"); i++) await delay(10);
   assert.ok(f.roles.includes("implementation"));
   const before = await f.state();
+  const monitoring = await f.tool("factory_workflow", { mode: "status", waitSeconds: 0 });
+  assert.equal(monitoring.continueMonitoring, true);
+  assert.equal(monitoring.workflow.handoff, undefined);
+  assert.match(monitoring.instruction, /continue factory_workflow status with waitSeconds 15/);
+  assert.match(monitoring.instruction, /one-off status question does not request continued monitoring/);
   const ask = await f.tool("factory_workflow", { mode: "ask" });
   assert.equal(ask.outcome, "ask");
   assert.equal((await f.state()).version, before.version);
@@ -454,7 +806,7 @@ test("guided stage prompts collect human build limits and keep Ask separate from
   answers.push({ action: "cancel" });
   await f.tool("factory_workflow", { mode: "cancel" });
   assert.equal((await f.state()).session.run!.status, "implementing", "dismissing a menu must not cancel work");
-  answers.push({ action: "accept", content: { choice: "cancel_build" } }, { action: "accept", content: { choice: "approve", authorize: true } });
+  answers.push({ action: "accept", content: { choice: "cancel_build" } }, { action: "accept", content: { choice: "approve" } });
   await f.tool("factory_workflow", { mode: "cancel" });
   const after = await f.state();
   assert.equal(after.session.run!.status, "cancelled");
@@ -463,9 +815,14 @@ test("guided stage prompts collect human build limits and keep Ask separate from
   assert.equal(answers.length, 0);
 });
 test("native cancellation aborts the bounded documentation worker without accepting a late result", async (t) => {
-  const f = await fixture(t, { pauseDocumentation: true, elicit: (params) => ({
-    action: "accept", content: { choice: "requestedSchema" in params && "authorize" in params.requestedSchema.properties ? "approve" : "cancel_operation", authorize: true },
-  }) });
+  const f = await fixture(t, { pauseDocumentation: true, elicit: (params) => {
+    assert.ok(params.mode !== "url");
+    if (params.requestedSchema.properties.mode) return { action: "cancel" };
+    assert.deepEqual(Object.keys(params.requestedSchema.properties), ["choice"]);
+    const choice = params.requestedSchema.properties.choice;
+    assert.ok("enum" in choice && choice.enum);
+    return { action: "accept", content: { choice: choice.enum.includes("approve") ? "approve" : "cancel_operation" } };
+  } });
   const request = await draftFor(f);
   await f.confirm(request.id);
   const built = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2, objective: "Build the approved fixture" });

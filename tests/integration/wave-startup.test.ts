@@ -188,13 +188,14 @@ await runWaveCommand({ command: process.execPath, args: ["-e", ${JSON.stringify(
     assert.equal(output, interactive ? "\x1b[6n" : "", "background Wave commands must not write terminal queries into Copilot's UI");
   }
 });
-test("native terminal opens the persisted project on launch or when it is created, once per opening", { timeout: 10000 }, async (t) => {
+test("native terminal waits for the first Build to leave its write phase, then opens the exact project once", { timeout: 10000 }, async (t) => {
   const root = await temporary(t);
   const f = await api(t);
   const view = session("Saved engagement");
   f.sessions.push(view);
   const directory = path.join(root, "project with spaces");
   for (const existing of [false, true]) {
+    if (existing) view.stage = "buildout";
     let finish!: () => void;
     let started!: () => void;
     let explored!: () => void;
@@ -218,9 +219,18 @@ test("native terminal opens the persisted project on launch or when it is create
         await delay(20);
         assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "never open the factory directory as the project");
         view.projectPath = directory;
+        view.stage = "buildout";
         await delay(20);
         assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "wait for the actual directory, not just its path");
         await mkdir(directory);
+        await delay(20);
+        assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "do not freeze Wave's first listing on an empty directory");
+        await writeFile(path.join(directory, "package.json"), "{}");
+        await mkdir(path.join(directory, "src"));
+        await writeFile(path.join(directory, "src", "main.ts"), "export {};");
+        await delay(20);
+        assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false, "wait for the first write phase, not just the first file");
+        view.stage = "workbench_review";
       }
       await explorerOpened;
       await delay(20);
@@ -233,6 +243,37 @@ test("native terminal opens the persisted project on launch or when it is create
       assert.ok(commandText(copilot.args).includes(view.id));
     } finally { finish(); await opening; }
   }
+});
+test("exiting Copilot while the first Build is writing cancels the deferred project opening", { timeout: 10000 }, async (t) => {
+  const root = await temporary(t);
+  const f = await api(t);
+  const view = session("First build");
+  f.sessions.push(view);
+  let started!: () => void;
+  let finish!: () => void;
+  const copilotStarted = new Promise<void>((resolve) => { started = resolve; });
+  const lifetime = new Promise<void>((resolve) => { finish = resolve; });
+  const commands: WaveCommand[] = [];
+  const opening = openWorkspace(view, f.base, {
+    pollMs: 5, stateRoot: path.join(root, "state"),
+    run: async (command) => {
+      commands.push(command);
+      if (command.args[0] === "setmeta" || layoutPane(command)) return;
+      started();
+      await lifetime;
+    },
+  });
+  try {
+    await copilotStarted;
+    view.projectPath = path.join(root, "project");
+    view.stage = "buildout";
+    await mkdir(view.projectPath);
+    await writeFile(path.join(view.projectPath, "package.json"), "{}");
+    await delay(20);
+  } finally { finish(); await opening; }
+  view.stage = "workbench_review";
+  await delay(20);
+  assert.equal(commands.some((command) => layoutPane(command)?.side === "right"), false);
 });
 test("automatic workspace opening migrates a saved named conversation and uses a stable ID on first use", async (t) => {
   const root = await temporary(t);

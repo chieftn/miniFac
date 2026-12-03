@@ -3,7 +3,6 @@ import { lstat, mkdir, open, opendir, realpath, rm, writeFile } from "node:fs/pr
 import path from "node:path";
 
 const excluded = new Set(["node_modules", ".git", "dist"]);
-const MAX_FILE = 120000;
 const MAX_FILES = 500;
 const MAX_TOTAL = 20 * 1024 * 1024;
 const inside = (root: string, file: string) => {
@@ -44,8 +43,12 @@ export async function projectSource(root: string): Promise<ProjectSource> {
       if (stat.isSymbolicLink()) throw new Error("Symbolic links are not allowed in project source");
       if (stat.isDirectory()) { await walk(file, depth + 1); continue; }
       if (!stat.isFile() || stat.nlink !== 1) throw new Error("Only regular, non-hardlinked project source files are allowed");
-      if (stat.size > MAX_FILE || files.size >= MAX_FILES || total + stat.size > MAX_TOTAL) {
-        throw new Error("Project source exceeds the file, count or total size limit");
+      const relative = path.relative(root, file).split(path.sep).join("/");
+      if (files.size >= MAX_FILES) {
+        throw new Error(`Project source file count limit exceeded at "${relative}": ${files.size + 1} files; maximum ${MAX_FILES}.`);
+      }
+      if (total + stat.size > MAX_TOTAL) {
+        throw new Error(`Project source total size limit exceeded at "${relative}": ${total + stat.size} bytes; maximum ${MAX_TOTAL} bytes.`);
       }
       if (await realpath(file) !== path.join(canonical, path.relative(root, file))) throw new SourceConflictError();
       // Check the opened identity as well, so replacing a file while reading cannot silently hash a different object.
@@ -64,7 +67,7 @@ export async function projectSource(root: string): Promise<ProjectSource> {
           throw new SourceConflictError();
         }
         total += bytesRead;
-        files.set(path.relative(root, file).split(path.sep).join("/"), content.subarray(0, bytesRead));
+        files.set(relative, content.subarray(0, bytesRead));
       } finally { await handle.close(); }
     }
   };

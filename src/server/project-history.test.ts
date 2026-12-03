@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { projectRevision, snapshotProject } from "./project-history.js";
 
@@ -51,14 +51,32 @@ test("history preserves immutable source versions and refuses recursive or stale
   await assert.rejects(snapshotProject(project, path.join(project, "history"), "Recursive", 3), /outside/);
 });
 
-test("revision hashing refuses source symlinks, oversized files, excess depth and file count instead of truncating", async (t) => {
-  for (const kind of ["symlink", "hardlink", "size", "depth", "count"] as const) {
+test("large generated lockfiles are included in revisions and preserved completely in snapshots", async (t) => {
+  const { root, project } = await fixture(t);
+  const lockfile = JSON.stringify({ lockfileVersion: 3, packages: {} }).padEnd(121940, " ");
+  await writeFile(path.join(project, "package-lock.json"), lockfile);
+  const revision = await projectRevision(project);
+  const snapshot = await snapshotProject(project, path.join(root, "history"), "After install", 1, revision);
+  assert.equal(await readFile(path.join(snapshot.directory, "package-lock.json"), "utf8"), lockfile);
+  assert.equal(await projectRevision(snapshot.directory), revision);
+  await writeFile(path.join(project, "package-lock.json"), `${lockfile}\n`);
+  assert.notEqual(await projectRevision(project), revision);
+  await assert.rejects(snapshotProject(project, path.join(root, "history"), "Stale", 2, revision), /conflict/);
+});
+
+test("revision hashing refuses unsafe sources and resource-exhausting projects instead of truncating", async (t) => {
+  for (const kind of ["symlink", "hardlink", "size", "combined-size", "depth", "count"] as const) {
     const { root, project } = await fixture(t);
     if (kind === "symlink") {
       await mkdir(path.join(root, "outside"));
       await symlink(path.join(root, "outside"), path.join(project, "linked"), process.platform === "win32" ? "junction" : "dir");
     }
-    if (kind === "size") await writeFile(path.join(project, "large.ts"), "x".repeat(120001));
+    if (kind === "size" || kind === "combined-size") {
+      for (const file of kind === "size" ? ["large.ts"] : ["a.ts", "b.ts"]) {
+        await writeFile(path.join(project, file), "");
+        await truncate(path.join(project, file), (kind === "size" ? 20 : 10) * 1024 * 1024 + 1);
+      }
+    }
     if (kind === "hardlink") {
       await writeFile(path.join(root, "outside.txt"), "not source");
       await link(path.join(root, "outside.txt"), path.join(project, "linked.txt"));
@@ -67,7 +85,10 @@ test("revision hashing refuses source symlinks, oversized files, excess depth an
     if (kind === "count") {
       for (let index = 0; index < 501; index++) await writeFile(path.join(project, `${index}.ts`), "");
     }
-    await assert.rejects(projectRevision(project), /Symbolic links|hardlinked|limit/);
+    await assert.rejects(projectRevision(project), kind === "size" || kind === "combined-size"
+      ? /total size limit exceeded at ".+\.ts": \d+ bytes; maximum 20971520 bytes/
+      : kind === "count" ? /file count limit exceeded at ".+\.ts": 501 files; maximum 500/
+        : /Symbolic links|hardlinked|limit/);
   }
 });
 

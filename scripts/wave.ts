@@ -123,6 +123,7 @@ export async function openWorkspace(session: SessionView, base: string, options:
     if (!result.focusRestored) (options.warn ?? console.error)("Factory pane opened, but Wave could not return focus to Copilot.");
   }
   const controller = new AbortController();
+  const waitForFirstBuild = !session.projectPath;
   const watcher = watchProjectFolder({
     signal: controller.signal, pollMs: options.pollMs, warn: options.warn ?? console.error,
     shouldRetry: (error) => !(error instanceof WavePaneCreationUncertainError),
@@ -130,6 +131,7 @@ export async function openWorkspace(session: SessionView, base: string, options:
       const sessions = await factoryGet<FactorySession[]>(base, "", controller.signal);
       const current = sessions.find((item) => item.id === session.id);
       if (!current) throw new Error("Session not found");
+      if (waitForFirstBuild && current.stage === "buildout") return undefined;
       return current.projectPath;
     },
     open: async (directory) => {

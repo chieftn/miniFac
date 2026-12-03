@@ -90,6 +90,28 @@ test("approved design builds a separate project and completes only after all rev
   assert.match(driver.calls.find((call) => call.role === "implementation")!.prompt, /explicitly edited/);
   assert.equal(store.get(run.id).executionConsent, true);
 });
+test("large npm lockfiles permit full validation, reviews, snapshots and continuation on the same project", async (t) => {
+  const lockfile = JSON.stringify({ lockfileVersion: 3, packages: {} }).padEnd(121940, " ");
+  const f = await fixture(t, async (root, task) => {
+    if (task === "install") await writeFile(path.join(root, "package-lock.json"), lockfile);
+  });
+  const run = await f.manager.startSessionBuild(samplePackage(), sessionOptions);
+  await f.manager.wait(run.id);
+  assert.equal(run.status, "completed", run.error);
+  assert.deepEqual(f.commands, ["install", "test", "build"]);
+  const revision = await projectRevision(run.projectPath);
+  assert.ok(run.checks.every((check) => check.projectRevision === revision));
+  assert.deepEqual(Object.keys(run.reviews[0].reports).sort(), [...reviewers].sort());
+  assert.equal(run.reviews[0].projectRevision, revision);
+  const snapshot = run.snapshots!.at(-1)!;
+  assert.equal(await readFile(path.join(snapshot.directory, "package-lock.json"), "utf8"), lockfile);
+  const next = await f.manager.startSessionBuild(samplePackage(), {
+    ...sessionOptions, previousRunId: run.id, expectedRevision: revision,
+  });
+  await f.manager.wait(next.id);
+  assert.equal(next.status, "completed", next.error);
+  assert.equal(next.projectPath, run.projectPath);
+});
 test("post-validation reviewers see generated lockfiles and evidence binds to the final artifact revision", async (t) => {
   const f = await fixture(t, async (root, task) => {
     if (task === "install") await writeFile(path.join(root, "package-lock.json"), '{"lockfileVersion":3}');

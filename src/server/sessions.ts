@@ -16,7 +16,7 @@ import { projectRevision, projectSource, snapshotProject } from "./project-histo
 import { correctDocumentation } from "./documentation-correction.js";
 import { probeHttp } from "./runtime-evidence.js";
 import { Workspace } from "./workspace.js";
-import { workflowProtocol } from "../shared/workflow.js";
+import { workflowProtocol, workflowStatus } from "../shared/workflow.js";
 import {
   bridgeCommandSchema, bridgeDecisionSchema, type BridgeIntent, type BridgeRequest, type BridgeState,
 } from "../shared/bridge.js";
@@ -68,6 +68,15 @@ export class Sessions {
       projectRevision: revision, projectRevisionError: revisionError,
       guidance: this.guidance.list(),
     };
+    const latest = session.revisions.at(-1);
+    if (["buildout", "workbench_review"].includes(session.stage) &&
+        latest?.approvedAt && !latest.stale && this.cycle(session).specificationRevision === latest.number &&
+        workflowStatus(view).handoff?.kind === "ready") {
+      session.stage = view.stage = "run_assess";
+      this.message(session, "system", "Alignment has current successful checks and no blocking review findings. Entered Evaluate automatically; advisories remain visible. Hands-on assessment and acceptance are still human decisions.");
+      this.store.save(session);
+      view.updatedAt = session.updatedAt;
+    }
     view.bridgeVersion = createHash("sha256").update(JSON.stringify({
       stage: view.stage, notes: view.notes, messages: view.messages.length,
       // Transport locks must not invalidate the request they are checking.
@@ -204,7 +213,7 @@ export class Sessions {
         if (!latest?.approvedAt || this.cycle(session).assessment) throw new Error("An approved contract in the current cycle is required.");
         break;
       case "inspect_run":
-        if (!run || !["buildout", "workbench_review"].includes(stage)) throw new Error("Inspect a stopped buildout first.");
+        if (!run || !["buildout", "workbench_review", "run_assess"].includes(stage)) throw new Error("Inspect a stopped buildout first.");
         break;
       case "start_project": case "assess":
         if (stage !== "run_assess") throw new Error("This action belongs to Run & Assess.");
@@ -416,7 +425,7 @@ export class Sessions {
         return;
       }
       case "inspect_run": {
-        if (!this.run(session) || !["buildout", "workbench_review"].includes(session.stage)) throw new Error("A stopped buildout is required.");
+        if (!this.run(session) || !["buildout", "workbench_review", "run_assess"].includes(session.stage)) throw new Error("A stopped buildout is required.");
         session.stage = "run_assess";
         return;
       }

@@ -13,6 +13,7 @@ export function registerWorkflow(server: McpServer, options: {
   post: (path: string, body: unknown, signal: AbortSignal) => Promise<unknown>;
 }) {
   const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
+  const reportInstruction = "Report the handoff title and message now: implementation/repair passes attempted, complete review rounds, check results, remaining blockers and advisories, evidence limitations and stop reason. Use latestFindings to identify outstanding items and recommendations; qualify historical or unverified evidence. Distinguish no blockers from all issues resolved. If already in Evaluate, present its human assessment step without asking permission to enter it. Automated completion is not human acceptance. Stop active-run monitoring; no unsolicited idle-CLI delivery is promised.";
   async function form(message: string, requestedSchema: Form, signal: AbortSignal) {
     if (!server.server.getClientCapabilities()?.elicitation) {
       throw new Error("This CLI connection does not support native MCP elicitation. No approval was inferred. Reconnect with an interactive elicitation-capable client.");
@@ -39,8 +40,17 @@ export function registerWorkflow(server: McpServer, options: {
     await options.post(`/bridge-requests/${requestId}/decision`,
       decision === "approve" ? { decision: "approve", confirm: true } : { decision: "reject" }, signal);
     const after = await options.read();
+    const workflow = workflowStatus(after.session);
+    const action = after.session.copilot?.requests.find((item) => item.id === requestId)?.action;
+    const followRun = decision === "approve" && !!action && ["build", "remediate"].includes(action.type);
+    const continueMonitoring = followRun && !!after.session.run && activeStatuses.includes(after.session.run.status);
     return { outcome: decision === "approve" ? "approved" : "rejected", requestId,
-      workflow: workflowStatus(after.session), instruction: "Report the saved result and next step. A started job is not completed work. Read current evidence before further decisions." };
+      workflow, continueMonitoring,
+      instruction: followRun
+        ? continueMonitoring
+          ? "Build/repair was authorized, not completed. Call factory_workflow status with waitSeconds 15 now and keep monitoring until the run stops or the human pauses monitoring. Announce implementation-to-Align progress and report the full handoff summary when it stops. Do not return to idle with only a startup acknowledgment."
+          : reportInstruction
+        : "Report the saved result and next step. A started job is not completed work. Read current evidence before further decisions." };
   }
   async function confirm(requestId: string, signal: AbortSignal) {
     const state = await options.read();
@@ -130,6 +140,7 @@ export function registerWorkflow(server: McpServer, options: {
     try {
       const nextAction = await setupBuild(state, signal);
       return { ...decision, workflow: nextAction.workflow, nextAction,
+        continueMonitoring: "continueMonitoring" in nextAction ? nextAction.continueMonitoring : false,
         instruction: `Specification revision ${request.action.revision} is approved. ${nextAction.instruction}` };
     } catch (error) {
       if (signal.aborted) throw error;
@@ -161,7 +172,7 @@ export function registerWorkflow(server: McpServer, options: {
       const continueMonitoring = !!(state.session.operation || state.session.run && activeStatuses.includes(state.session.run.status));
       return result({ outcome: "status", workflow, continueMonitoring,
         instruction: workflow.handoff
-          ? "Report the handoff title and message now, including any advisory findings or evidence limitations. Automated completion is not human acceptance. Stop active-run monitoring; offer the next human decision without authorizing it. No unsolicited idle-CLI delivery is promised."
+          ? reportInstruction
           : continueMonitoring
             ? "Report meaningful evidence-backed changes. If monitoring this run for the human, continue factory_workflow status with waitSeconds 15 until it stops or the human pauses monitoring; a one-off status question does not request continued monitoring. Do not claim completion from startup or partial checks."
             : "Report evidence-backed results and the next human decision. Stop active-run monitoring; no human acceptance is inferred. No unsolicited idle-CLI delivery is promised." });

@@ -127,7 +127,7 @@ test("compact next-step guidance separates tool activity and exposes caveats thr
   assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
 });
-test("Align completion visibly hands current evidence to the human without accepting or advancing", async (t) => {
+test("Align completion reports its iterations and reflects automatic Evaluate without accepting the result", async (t) => {
   const { page, base, errors } = await browserFixture(t);
   const view = session();
   view.stage = "workbench_review";
@@ -151,13 +151,18 @@ test("Align completion visibly hands current evidence to the human without accep
   await status.getByRole("heading", { name: "Work in progress", exact: true }).waitFor();
   assert.equal(await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).count(), 0);
   view.run.status = "completed";
+  view.stage = "run_assess";
   await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).waitFor();
   assert.match((await status.textContent())!, /Align complete/);
   assert.match((await status.textContent())!, /all four specialist reviews reported no blocking findings/);
   assert.match((await status.textContent())!, /No human acceptance has been recorded/);
+  assert.match((await status.textContent())!, /Implementation passes attempted: 1/);
+  assert.match((await status.textContent())!, /0 blocking, 0 advisory/);
+  assert.match((await status.textContent())!, /All recorded alignment issues are resolved/);
   const nav = page.getByRole("navigation", { name: "Seven-stage workflow" });
-  assert.equal(await nav.getByRole("button", { name: /Align/ }).getAttribute("aria-current"), "step");
-  assert.equal(await nav.getByRole("button", { name: /Evaluate/ }).getAttribute("aria-current"), null);
+  await page.locator('nav [aria-current="step"]').filter({ hasText: "Evaluate" }).waitFor();
+  assert.equal(await nav.getByRole("button", { name: /Align/ }).getAttribute("aria-current"), null);
+  assert.equal(await nav.getByRole("button", { name: /Evaluate/ }).getAttribute("aria-current"), "step");
   await nav.getByRole("button", { name: /Frame/ }).click();
   await status.getByRole("heading", { name: "Ready for your evaluation", exact: true }).waitFor();
   view.projectRevision = "source-b";

@@ -35,7 +35,8 @@ stateDiagram-v2
         Align --> Build: Authorized repair
     }
 
-    Delivery --> Evaluate: E11 enter human review
+    Delivery --> Evaluate: [verified no blockers] Automatic
+    Delivery --> Evaluate: [attention or paused] E11 inspect
     Evaluate --> Delivery: Authorize eligible follow-up work
     Delivery --> Review: E06 + E11 reopen contract
     Evaluate --> Review: E06 + E11 reopen contract
@@ -85,12 +86,13 @@ stateDiagram-v2
 
     Human --> Working: [remaining repair budget] E04 + E11 one pass
     Human --> Working: [eligible stopped run] E03 + E11 NEW attempt
-    Human --> Evaluate: E11 enter human review
+    Ready --> Evaluate: Automatic - advisories remain visible
+    Human --> Evaluate: [attention or paused] E11 inspect
 ```
 
 | Waiting state | Signal and available work |
 | --- | --- |
-| Ready | All three command checks passed and all four specialist reviews are complete, nonblocking and bound to current source. Advisory findings remain visible. This is **not human acceptance**. |
+| Ready | All three command checks passed and all four specialist reviews are complete, nonblocking and bound to current source. Automatically enters Evaluate; advisory findings remain visible. This is **not human acceptance**. |
 | Repair consent | Manual mode, or an already human-scoped repair pass, pauses if problems remain. E04 scopes **one pass within remaining limits**, followed by E11. |
 | Attention | Inspect the actual stop reason and preserved evidence. An eligible completed/blocked/failed/cancelled/interrupted run can lead to E03 and E11 for a **new bounded run**, not a reset of the old one. Stale completed evidence never earns a ready signal. |
 
@@ -98,13 +100,13 @@ Automatic repair requires bounded YOLO authorization, remaining repair/time budg
 
 **On exhaustion, the callout is `AUTOMATED ATTEMPT STOPPED - HUMAN DECISION REQUIRED`**, with the actual reason, blocking findings, failed checks and repair usage. There is no automatic continuation. A repair-paused run cannot use a new attempt to evade its remaining-limit path.
 
-The human can also discuss, inspect in Evaluate, reopen the contract or Pause. Signals appear in the companion and during requested CLI status monitoring; they do not automatically open a form or guarantee notification into an idle CLI.
+The human can also discuss, inspect an attention/paused result in Evaluate, reopen the contract or Pause. After build/repair authorization, the CLI follows progress with bounded status waits and reports attempted passes, checks, outstanding blockers/advisories and the stop reason. A verified nonblocking result enters Evaluate automatically, without an entry form. This does not guarantee delivery into an idle or disconnected CLI.
 
 ## 3. Human-in-the-loop junctions
 
 The state diagrams describe where the process is. This map describes **when it needs you, what it asks, and what your answer does**. Questions below are human-readable summaries of the implemented menus and forms, not verbatim prompt text.
 
-**When do prompts appear?** Copilot opens the stage menu at startup or when you request the next step. After specification approval, Build settings open directly as part of that interaction. Finishing automated work produces a status signal, not an automatically opened decision form. Requested CLI monitoring reports the handoff; the companion displays it. Other junction menus open when you request the next step.
+**When do prompts appear?** Copilot opens the stage menu at startup or when you request the next step. After specification approval, Build settings open directly. After build/repair authorization, Copilot monitors the attempt and reports the handoff. Verified nonblocking alignment enters Evaluate automatically; it does not open or answer a human assessment form. Other junction menus open when you request the next step.
 
 | When you reach... | What you are asked | What your answer does |
 | --- | --- | --- |
@@ -112,7 +114,7 @@ The state diagrams describe where the process is. This map describes **when it n
 | **Review:** an unapproved draft is available | One form shows the complete contract: "Discuss, revise, or approve this exact specification?" Approval is unavailable while the draft is stale or has blocking questions. | Selecting approval records it, then opens Build settings immediately. No extra checkbox, repeated specification approval or intervening menu. Revise returns to drafting. |
 | **Review:** immediately after contract approval | Build setup displays the approved cycle objective and asks: "Manual or bounded YOLO? How many repairs and how much time?" No new objective is requested. | A separate confirmation authorizes that exact bounded attempt. Dismissal keeps the contract approved without starting execution. Manual mode pauses for repair consent; bounded YOLO may repair within the agreed limits. |
 | **Build / Align:** authorized automation is active | **No further consent is requested for work already within scope.** You may ask for status or explicitly cancel. | Automation continues within its bounds. Asking a question or dismissing a form does not stop it. |
-| **Align:** successful current-source evidence is ready | **Signal:** "Ready for your evaluation." At the next menu: "Review findings and product in Evaluate?" | Confirmation enters human review. It neither accepts the product nor starts the application. |
+| **Align:** successful current-source evidence has no blockers | **Report:** attempted implementation/repair passes, complete review rounds, checks and remaining advisories. **No entry question:** moves directly into Evaluate. | Advisories remain visible; no blockers is not necessarily all issues resolved. Hands-on review and confirmed Accept/Request changes are still human decisions. No application is started. |
 | **Align:** unresolved problems require a human-scoped repair | **Signal:** paused for remediation consent. At the next menu: "Scope one repair within the remaining limits, inspect in Evaluate, discuss, or pause?" Choosing repair asks for its exact scope. | Confirmed repair authorizes **one pass**, not unrestricted continuation. Inspecting instead enters Evaluate. |
 | **Align:** the attempt is exhausted or otherwise stopped | **Signal:** the actual stop reason; exhaustion includes "HUMAN DECISION REQUIRED." At the next menu: "Review in Evaluate, discuss, or authorize a new bounded attempt?" A new attempt keeps the cycle objective, asks for fresh limits, and offers an optional narrower repair focus. | A confirmed new attempt creates a **new run** on the same approved contract. It does not reset or silently extend the previous run. |
 | **Evaluate:** you have reviewed findings and exercised the product | "Accept result or Request changes?" Then: "Which commands did you actually execute, and what did you observe?" | Separate confirmation records your assessment and enters **Reflect for either outcome**. It does not run the commands or automatically rebuild. |

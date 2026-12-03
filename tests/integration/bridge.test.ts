@@ -23,7 +23,7 @@ import { confirmAction, recordExchange } from "../fixtures/session-helpers.js";
 
 async function fixture(t: TestContext, options: {
   elicit?: (params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>;
-  pauseImplementation?: boolean; pauseDocumentation?: boolean; blockingReview?: boolean;
+  pauseImplementation?: boolean; pauseDocumentation?: boolean; blockingReview?: boolean; advisoryReview?: boolean;
 } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "devr-bridge-"));
   const roles: string[] = [];
@@ -57,8 +57,8 @@ async function fixture(t: TestContext, options: {
       assert.ok(["security", "performance", "correctness", "maintainability"].includes(request.role),
         "Conversational architecture and kaizen must not invoke separate SDK agents");
       return request.schema.parse({ summary: "Fixture source inspected",
-        findings: options.blockingReview && request.role === "security" ? [{
-          severity: "high", title: "Fixture rejection case is missing", file: "service.cjs", line: 1,
+        findings: (options.blockingReview || options.advisoryReview) && request.role === "security" ? [{
+          severity: options.blockingReview ? "high" : "low", title: "Fixture rejection case is missing", file: "service.cjs", line: 1,
           evidence: "The deterministic fixture lacks a rejection handler.", recommendation: "Implement the approved rejection case.",
         }] : [] });
     },
@@ -156,7 +156,7 @@ test("native MCP confirmations drive consultation, specification, gated buildout
   assert.equal(live.build.status, "completed");
   assert.equal(live.cycle.objective, "Build a small validated greeting API.", "attempt instructions must not overwrite the cycle goal");
   assert.equal(live.cycle.assessment, undefined);
-  assert.equal(live.stage, "workbench_review");
+  assert.equal(live.stage, "run_assess");
   assert.equal(Object.keys(live.build.reviews[0].reports).length, 4);
   const evidence = await f.tool("factory_run_evidence");
   assert.equal(evidence.id, live.build.id);
@@ -391,6 +391,7 @@ test("Reflect supplies the next cycle objective and its first Build inherits it 
     { action: "accept", content: { choice: "approve" } });
   const approved = await f.tool("factory_workflow");
   assert.equal(approved.nextAction.outcome, "approved");
+  assert.equal(approved.continueMonitoring, approved.nextAction.continueMonitoring);
   assert.equal(prompts.length, 3);
   const settings = prompts[1];
   assert.ok(settings.mode !== "url");
@@ -406,6 +407,41 @@ test("Reflect supplies the next cycle objective and its first Build inherits it 
   assert.deepEqual(state.session.cycles[0].runIds, firstCycle.runIds);
   assert.deepEqual(state.session.cycles[0].assessment, firstCycle.assessment);
   assert.equal(answers.length, 0);
+});
+
+test("a nonblocking Align reports its evidence and enters Evaluate automatically with advisories, not acceptance", async (t) => {
+  let promptCount = 0;
+  const f = await fixture(t, { advisoryReview: true, elicit: (params) => {
+    promptCount++;
+    assert.ok(params.mode !== "url");
+    return params.requestedSchema.properties.mode ? { action: "cancel" } : { action: "accept", content: { choice: "approve" } };
+  } });
+  const request = await draftFor(f);
+  await f.confirm(request.id);
+  const built = await confirmAction(f.sessions, f.view.id, { type: "build", mode: "manual", maxRounds: 0, maxMinutes: 2,
+    objective: "A bounded greeting service" });
+  await f.manager.wait(built.run!.id);
+  const before = promptCount;
+  const result = await f.tool("factory_workflow", { mode: "status" });
+  assert.equal(result.workflow.stage, "run_assess");
+  assert.equal(result.continueMonitoring, false);
+  assert.equal(result.workflow.handoff.kind, "ready");
+  assert.equal(result.workflow.handoff.implementationPassesAttempted, 1);
+  assert.equal(result.workflow.handoff.repairPassesAttempted, 0);
+  assert.deepEqual(result.workflow.handoff.findings, { blocking: 0, advisory: 1 });
+  assert.equal(result.workflow.handoff.latestFindings[0].reviewer, "security");
+  assert.equal(result.workflow.handoff.latestFindings[0].recommendation, "Implement the approved rejection case.");
+  assert.equal(result.workflow.handoff.allIssuesResolved, false);
+  assert.match(result.workflow.handoff.message, /not all issues are resolved/);
+  assert.match(result.instruction, /without asking permission to enter/);
+  assert.ok(result.workflow.choices.some((item: { id: string }) => item.id === "accept_result"));
+  assert.ok(!result.workflow.choices.some((item: { id: string }) => item.id === "inspect_run"));
+  const state = await f.state();
+  assert.equal(state.session.cycles[0].assessment, undefined);
+  assert.equal(state.session.application.status, "stopped");
+  assert.equal(promptCount, before, "the automatic handoff opens no entry-confirmation form");
+  assert.equal(state.session.messages.filter((item) => item.author === "system" && /Entered Evaluate automatically/.test(item.text)).length, 1);
+  assert.equal(new SessionStore(path.join(f.root, "sessions")).get(f.view.id).stage, "run_assess");
 });
 
 test("changes during automatic Build setup preserve specification approval without authorizing stale execution", async (t) => {
@@ -608,6 +644,7 @@ test("exhausted Build/Align leads every native decision with the stop and never 
   const before = await f.sessions.view(f.view.id);
   const original = JSON.stringify(before.run);
   assert.equal(before.run!.status, "blocked");
+  assert.equal(before.stage, "workbench_review", "blocking findings must not auto-enter Evaluate");
   assert.equal(before.run!.round, before.run!.maxRounds);
   prompts.length = 0;
   answers.push({ action: "accept", content: { choice: "pause" } });
@@ -788,7 +825,9 @@ test("guided stage prompts collect human build limits and keep Ask separate from
   const buildRequest = (await f.state()).session.copilot!.requests.at(-1)!;
   assert.deepEqual(buildRequest.action, { type: "build", objective: "A bounded greeting service", mode: "manual", maxRounds: 0, maxMinutes: 2 });
   answers.push({ action: "accept", content: { choice: "approve" } });
-  await f.tool("factory_confirm_action", { requestId: buildRequest.id });
+  const authorization = await f.tool("factory_confirm_action", { requestId: buildRequest.id });
+  assert.equal(authorization.continueMonitoring, true);
+  assert.match(authorization.instruction, /keep monitoring until the run stops/);
   for (let i = 0; i < 100 && !f.roles.includes("implementation"); i++) await delay(10);
   assert.ok(f.roles.includes("implementation"));
   const before = await f.state();

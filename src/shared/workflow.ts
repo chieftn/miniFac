@@ -1,35 +1,57 @@
-import { activeStatuses, blockingFindings, reviewers } from "./types.js";
+import { activeStatuses, blockingFindings, reviewers, type Review, type Reviewer } from "./types.js";
 import { stageNames, type SessionView } from "./sessions.js";
 import { evidenceBinding } from "./process-evidence.js";
 
-export const workflowProtocol = 5;
-type AlignmentHandoff = { runId: string; kind: "ready" | "needs_attention"; title: string; message: string };
+export const workflowProtocol = 6;
+type AlignmentHandoff = {
+  runId: string; kind: "ready" | "needs_attention"; title: string; message: string;
+  implementationPassesAttempted: number; repairPassesAttempted: number; completedReviewRounds: number;
+  checks: { passed: number; failed: number; missing: string[] };
+  findings: { blocking: number; advisory: number };
+  latestFindings: (Review["findings"][number] & { reviewer: Reviewer })[];
+  evidenceVerified: boolean; allIssuesResolved: boolean;
+};
 
 function alignmentHandoff(session: SessionView): AlignmentHandoff | undefined {
   const run = session.run;
   if (!run || session.operation || session.cycles.at(-1)?.assessment ||
-      !["buildout", "workbench_review"].includes(session.stage) || activeStatuses.includes(run.status)) return;
+      !["buildout", "workbench_review", "run_assess"].includes(session.stage) || activeStatuses.includes(run.status)) return;
+  const round = run.reviews.at(-1);
+  const checks = run.checks.filter((check) => check.round === run.round);
+  const missing = ["npm install --ignore-scripts", "npm run test", "npm run build"].filter((command) => !checks.some((check) => check.command === command));
+  const blocking = blockingFindings(round?.reports ?? {}).length;
+  const advisory = Object.values(round?.reports ?? {}).flatMap((report) => report?.findings ?? []).length - blocking;
+  const evidenceVerified = !!session.projectRevision && !session.projectRevisionError &&
+    round?.round === run.round && round.observer === "agent" && round.projectRevision === session.projectRevision &&
+    reviewers.every((reviewer) => !!round.reports[reviewer]) && !missing.length &&
+    checks.every((check) => check.observer === "factory" && check.projectRevision === session.projectRevision);
+  const ready = run.status === "completed" && evidenceVerified && !blocking && checks.every((check) => check.exitCode === 0);
+  const report = {
+    runId: run.id, implementationPassesAttempted: run.round + 1, repairPassesAttempted: run.round,
+    completedReviewRounds: run.reviews.filter((review) => reviewers.every((reviewer) => !!review.reports[reviewer])).length,
+    checks: { passed: checks.filter((check) => check.exitCode === 0).length, failed: checks.filter((check) => check.exitCode !== 0).length, missing },
+    findings: { blocking, advisory },
+    latestFindings: reviewers.flatMap((reviewer) => (round?.reports[reviewer]?.findings ?? []).map((finding) => ({ ...finding, reviewer }))),
+    evidenceVerified, allIssuesResolved: ready && !advisory,
+  };
+  const summary = `Implementation passes attempted: ${report.implementationPassesAttempted} (initial build + ${run.round} repair pass(es)). ` +
+    `Complete review rounds recorded: ${report.completedReviewRounds}. ` +
+    `Latest-round checks: ${report.checks.passed} passed, ${report.checks.failed} failed, ${missing.length} missing. ` +
+    `Latest recorded findings: ${blocking} blocking, ${advisory} advisory. `;
+  if (ready) {
+    return { ...report, kind: "ready", title: "Ready for your evaluation",
+      message: summary + "Align complete: test and build checks passed; all four specialist reviews reported no blocking findings." +
+        (advisory ? ` ${advisory} advisory finding(s) remain visible; not all issues are resolved.` : " All recorded alignment issues are resolved.") +
+        (session.stage === "run_assess" ? " You are in Evaluate." : " Ready to enter Evaluate.") +
+        " Review the findings and product, including hands-on assessment. No human acceptance has been recorded." };
+  }
   if (run.status === "completed") {
-    const round = run.reviews.at(-1);
-    const checks = run.checks.filter((check) => check.round === run.round);
-    const currentEvidence = !!session.projectRevision && !session.projectRevisionError &&
-      round?.round === run.round && round.observer === "agent" && round.projectRevision === session.projectRevision &&
-      reviewers.every((reviewer) => !!round.reports[reviewer]) && !blockingFindings(round.reports).length &&
-      ["npm install --ignore-scripts", "npm run test", "npm run build"].every((command) => checks.some((check) => check.command === command)) &&
-      checks.every((check) => check.exitCode === 0 && check.observer === "factory" && check.projectRevision === session.projectRevision);
-    if (currentEvidence && round) {
-      const advisories = Object.values(round.reports).flatMap((report) => report?.findings ?? []).length;
-      return { runId: run.id, kind: "ready", title: "Ready for your evaluation",
-        message: "Align complete: test and build checks passed; all four specialist reviews reported no blocking findings." +
-          (advisories ? ` ${advisories} advisory finding(s) remain visible.` : "") +
-          " Your turn: continue to Evaluate to review the findings and product, including hands-on assessment. No human acceptance has been recorded." };
-    }
-    return { runId: run.id, kind: "needs_attention", title: "Alignment evidence needs attention",
-      message: "The run is marked completed, but its full automated evidence is not verified against the current source. Inspect missing or historical checks and reviews before relying on that result." };
+    return { ...report, kind: "needs_attention", title: "Alignment evidence needs attention",
+      message: summary + "The run is marked completed, but successful nonblocking evidence is not verified against the current source. Issues are not verified resolved. Inspect missing, unsuccessful or historical checks and reviews before relying on that result." };
   }
   if (["blocked", "failed", "cancelled", "interrupted", "awaiting_remediation"].includes(run.status)) {
-    return { runId: run.id, kind: "needs_attention", title: "Align needs your attention",
-      message: `Automated alignment stopped (${run.status.replaceAll("_", " ")}), not a successful handoff. ${run.stopReason || run.error || "Inspect the preserved checks and review findings."}` };
+    return { ...report, kind: "needs_attention", title: "Align needs your attention",
+      message: summary + `Automated alignment stopped (${run.status.replaceAll("_", " ")}), not a successful handoff. Issues are not verified resolved. ${run.stopReason || run.error || "Inspect the preserved checks and review findings."}` };
   }
 }
 
@@ -56,7 +78,9 @@ export function workflowStatus(session: SessionView) {
     next = `Factory operation ${session.operation} is in progress. Ask for status or request cancellation.`;
     add("cancel_operation", "Request cancellation of the current factory operation");
   } else if (run && activeStatuses.includes(run.status)) {
-    next = `Engine ${run.status}. Ask about the evidence, wait for an update, or cancel this run.`;
+    next = run.status === "reviewing"
+      ? `Implementation pass ${run.round + 1} finished; validation and specialist reviews are underway in Align. This is not completion or human acceptance.`
+      : `Engine ${run.status}. Ask about the evidence, wait for an update, or cancel this run.`;
     add("cancel_build", "Cancel the active build/review run");
   } else {
     switch (session.stage) {
@@ -89,7 +113,8 @@ export function workflowStatus(session: SessionView) {
         if (revision?.approvedAt && !cycle?.assessment) add("reopen_spec", "Reopen the contract instead of changing it implicitly");
         break;
       case "run_assess":
-        next = "Review the automated findings and the actual product against the approved contract. After hands-on execution, choose Accept result or Request changes and record your actual commands and observations. Factory-managed npm start is optional; execution in your own project shell counts.";
+        next = (handoff ? `${handoff.message}\n\n` : "") +
+          "Review the automated findings and the actual product against the approved contract. After hands-on execution, choose Accept result or Request changes and record your actual commands and observations. Factory-managed npm start is optional; execution in your own project shell counts.";
         if (session.projectRevision) {
           add("accept_result", "Accept result: record my hands-on evidence");
           add("request_changes", "Request changes: record my hands-on evidence");

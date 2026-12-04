@@ -19,6 +19,7 @@
     "test:integration": "tsx --test \"tests/integration/**/*.test.ts\"",
     "test:ui": "tsx --test tests/e2e/session-ui.smoke.ts",
     "test:sdk": "tsx --test tests/e2e/sdk.smoke.ts",
+    "eval": "tsx scripts/evals/cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

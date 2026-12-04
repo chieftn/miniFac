@@ -126,6 +126,10 @@ AI reviews and successful commands are evidence, not a guarantee of correctness,
 
 ## Development
 
+Agent behavioral evals run separately from the normal tests. Use `npm run eval -- list`
+to inspect the initial architecture-wingman suite without contacting a model.
+See [evals](evals/README.md) for live runs, optional rubric grading and baseline comparisons.
+
 ```powershell
 npm test
 npm run build
